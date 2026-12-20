@@ -1,0 +1,5 @@
+# Times of day for "Lanterns at Dusk".
+# One word per line or several per line; letters only. Lines starting with # are ignored.
+
+Dusk Dawn Midnight Daybreak Nightfall Noon Twilight Evensong Sunrise Sunset
+Moonrise Teatime Bedtime Suppertime Matins Vespers Lamplight Cockcrow

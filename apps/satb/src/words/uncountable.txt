@@ -1,0 +1,11 @@
+# Nouns from nouns.txt that read badly as plurals ("Courages", "Timpanis"). The
+# "Lanterns at Dusk" patterns skip them; the other patterns still use them.
+Ashes Rain Thunder Mist Frost Snowfall Honey Salt Pepper Bread Butter Cream Milk Tea Coffee Cocoa Sugar
+Cinnamon Clove Ginger Saffron Vanilla Toast Jam Marmalade Porridge Treacle Syrup Wine Cider Ale Lemonade
+Yarn Moss Lichen Clover Bracken Heather Ivy Holly Fern Sand Clay Chalk Flint Marble Granite Gold Silver
+Copper Amber Jade Glass Ink Silence Rest Harmony Music Light Fire Smoke Steam Fog Lightning Starlight Twilight
+Daylight Hope Grace Mercy Patience Courage Wonder Longing Sorrow Joy Delight Mischief Trouble Luck Fortune
+Fate Chance Faith Doubt Truth Timpani Bass Cosmos Universe Afterglow Midnight Sunday Morning Evening Dusk Dawn
+Staff Daybreak Nightfall Moonrise Sunrise Sunset Rhythm Tempo Unison Sheep Moose Bison Deer Salmon Trout Elk
+Wolf Knife Mother Father Sister Brother Grandmother Grandfather Daughter Son Cousin Twin Child Widow Orphan
+Ocean Delta Tundra Steppe Mosaic Stew Soup Pudding Hearth Breath Heartbeat Pulse Lotus Iris Pasture

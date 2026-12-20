@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/brick-core", "crates/brick-audio", "crates/brick-sdl", "apps/satb"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+
+[workspace.dependencies]
+brick-core = { path = "crates/brick-core" }
+brick-audio = { path = "crates/brick-audio" }
+brick-sdl = { path = "crates/brick-sdl" }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
+font8x8 = "0.3"
+fontdue = "0.9"
+sdl2 = "0.37"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+debug = "line-tables-only"

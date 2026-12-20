@@ -1,0 +1,12 @@
+[package]
+name = "brick-sdl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+brick-core.workspace = true
+brick-audio.workspace = true
+sdl2.workspace = true
+log.workspace = true
+env_logger.workspace = true

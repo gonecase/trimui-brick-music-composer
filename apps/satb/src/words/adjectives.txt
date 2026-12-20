@@ -1,0 +1,47 @@
+# Adjectives: light, colour, weather, motion, sound, feeling, texture, music.
+# One word per line or several per line; letters only. Lines starting with # are ignored.
+
+Amber Silver Golden Crimson Indigo Violet Ivory Scarlet Azure Copper
+Pale Dim Bright Glowing Faded Gilded Velvet Dusky Hazy Shimmering
+Cobalt Saffron Ochre Russet Emerald Jade Pearl Opal Ruby Sapphire
+Charcoal Ashen Rosy Lavender Teal Cerulean Umber Sepia Bronze Brass
+Chalk Inky Smoky Sunburnt Bleached Pastel Neon Flickering Candlelit Lamplit
+Shadowed Gleaming Luminous Radiant Murky Glassy Silken Woollen Linen Satin
+Frosted Rainy Misty Stormy Windswept Sunlit Moonlit Wintry Autumn Summer
+Thawing Snowbound Drifting Cloudless Humid Starlit Foggy Icy Balmy Sultry
+Breezy Damp Dewy Thundering Overcast Freezing Melting Vernal Frozen Weathered
+Seaworn Wandering Restless Falling Rising Turning Floating Spinning Slow Swift
+Echoing Humming Whispered Ringing Quiet Hushed Distant Hollow Lilting Rolling
+Tumbling Dancing Sleeping Waking Running Singing Laughing Weeping Sighing Breathing
+Trembling Fluttering Swaying Circling Soaring Sinking Winding Rambling Lingering Hurried
+Lazy Muffled Clattering Chiming Rustling Murmuring Drumming Silent Loud Bellowing
+Purring Buzzing Creaking Whistling Crackling Tinkling Thrumming Droning Stammering Babbling
+Strumming Tender Lonely Gentle Wild Brave Weary Hopeful Secret Forgotten
+Borrowed Sleepy Patient Fragile Stubborn Curious Ancient Early Late Last
+First Endless Little Open Broken Mended Northern Southern Inner Hidden
+Second Eastern Western Lost Found Stolen Gifted Unfinished Unspoken Unwritten
+Unsent Lucky Unlucky Clumsy Proud Humble Shy Bold Sweet Bitter
+Salty Sour Honeyed Wistful Nostalgic Dreamy Feverish Giddy Melancholy Joyful
+Solemn Merry Grumpy Sincere Foolish Wise Clever Odd Peculiar Strange
+Uncanny Absurd Tiny Enormous Giant Wooden Iron Stone Glass Marble
+Crystal Rusty Dusty Mossy Leafy Thorny Feathered Furry Woolly Barefoot
+Sleepless Homesick Lovesick Seasick Moonstruck Starry Electric Magnetic Cosmic Lunar
+Solar Tidal Coastal Rural Nocturnal Elegant Shabby Tattered Polished Plain
+Fancy Grand Modest Royal Common Feral Tame Holy Wicked Kind
+Honest Steady Wobbly Dizzy Backward Sideways Halfway Third Twelfth Final
+Infinite Brief Sudden Gradual Eternal Temporary Ordinary Invisible Transparent Imaginary
+Mechanical Clockwork Analog Haunted Enchanted Cursed Blessed Charmed Paper Cardboard
+Origami Patchwork Embroidered Knitted Painted Sketched Scribbled Folded Crumpled Torn
+Glued Hungry Thirsty Tired Daydreaming Lovelorn Bashful Reckless Careful Careless
+Fearless Restful Peaceful Playful Mournful Gleeful Wishful Hopeless Faithful Porcelain
+Wax Lacquered Gossamer Downy Prickly Spiky Silky Crisp Brittle Supple
+Sturdy Rickety Creaky Squeaky Midsummer Midwinter Solstice Harvest Easter Sabbath
+Weekday Holiday Birthday Rooftop Backyard Seaside Riverside Hillside Wayside Roadside
+Fireside Upstairs Downstairs Inside Outside Underground Overhead Faraway Nearby Homemade
+Handmade Secondhand Blindfolded Barehanded Overgrown Unkempt Untamed Sacred Secular Pagan
+Gothic Baroque Romantic Classical Modal Minor Major Diminished Augmented Suspended
+Syncopated Dotted Tied Slurred Muted Plucked Bowed Soft Hard Warm
+Cold Cool Hot Dark Light Deep Shallow Narrow Wide Long
+Short Tall Low High Heavy Empty Full Rich Poor Old
+New Young Fresh Stale Raw Ripe Green Blue Red White
+Black Grey Brown Pink Yellow Orange

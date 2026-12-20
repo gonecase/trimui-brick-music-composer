@@ -1,0 +1,5 @@
+# Seasons and feasts for "Kites in Winter".
+# One word per line or several per line; letters only. Lines starting with # are ignored.
+
+Winter Autumn Spring Summer Harvest Christmas Advent Lent Easter Midsummer
+Midwinter Springtime Wintertime Summertime Candlemas Lammas

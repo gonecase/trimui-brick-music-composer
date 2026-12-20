@@ -1,0 +1,10 @@
+# Places for "Sparrows over the Harbour".
+# One word per line or several per line; letters only. Lines starting with # are ignored.
+
+Harbour Meadow Valley Orchard Lighthouse Chapel Station Bridge Garden Shore
+Hillside Courtyard Island River Lake Village Pier Moon Horizon Hills
+Rooftops Sea Pines Clouds Stars Willows Cliffs Dunes Marsh Moor
+Glacier Waterfall Fountain Market Square Bandstand Boardwalk Promenade Railway Canal
+Orchards Vineyard Abbey Monastery Cathedral Cloisters Lanterns Streetlights Snow Ice
+Waves Rain Fog Northern Lights Mountains Woods Fields Rushes Reeds
+Ruins
