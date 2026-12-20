@@ -195,6 +195,9 @@ pub struct Score {
     pub created: u64,
     #[serde(default)]
     pub updated: u64,
+    /// Chord symbols on the line above the score, sorted by tick.
+    #[serde(default)]
+    pub chords: Vec<crate::chords::ChordMark>,
 }
 
 pub fn standard_tuning() -> Vec<u8> {
@@ -228,6 +231,7 @@ impl Score {
             tuning: standard_tuning(),
             created: 0,
             updated: 0,
+            chords: Vec::new(),
         }
     }
 

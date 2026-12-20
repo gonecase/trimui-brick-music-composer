@@ -96,6 +96,8 @@ pub struct Editor {
     pub hidden: [bool; 4],
     /// Open screen, if shown.
     pub browser: Option<Browser>,
+    /// Chords screen (Settings > Chords) and its choices.
+    pub chord_panel: crate::chord_panel::ChordPanel,
     /// Show the desktop keyboard keys on the controls page.
     pub desktop_keys: bool,
     /// Bumped on every score change; invalidates the fingering cache.
@@ -130,6 +132,7 @@ impl Editor {
             tab_zoom: 100,
             hidden: [false; 4],
             browser: None,
+            chord_panel: Default::default(),
             desktop_keys: false,
             rev: 0,
             fingering: None,
@@ -644,6 +647,9 @@ impl App for Editor {
         if self.browser.is_some() {
             return self.browser_input(b);
         }
+        if self.chord_panel.open {
+            return self.chord_panel_input(b);
+        }
         if self.settings.is_some() {
             return self.settings_input(b);
         }
@@ -902,6 +908,20 @@ mod tests {
         assert_eq!(e.score.title, "Old one");
         assert!(!dir.join("current.satb.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chord_here_cycles_key_chords() {
+        let mut e = Editor::new(Score::demo());
+        e.open_chords();
+        e.chord_panel.row = crate::chord_panel::CROWS.len() - 1;
+        e.input(Press(Button::Right));
+        assert_eq!(e.score.chords[0].name, "C");
+        e.input(Press(Button::Right));
+        assert_eq!((e.score.chords[0].name.as_str(), e.score.chords[0].numeral.as_str()), ("Dm", "ii"));
+        e.input(Press(Button::Left));
+        e.input(Press(Button::Left));
+        assert!(e.score.chords.is_empty(), "back to none");
     }
 
     #[test]

@@ -174,6 +174,8 @@ struct Geo {
     h: f32,
     /// Top of the bar number row.
     label_y: f32,
+    /// Top of the chord symbol row, when the score has chord symbols.
+    chord_y: Option<f32>,
     /// Give every beat its own room (tab only view, with its beat ruler).
     beat_spacing: bool,
 }
@@ -209,7 +211,8 @@ impl Geo {
 
         // fit the blocks between the bar number row and the status bar
         let label_y = m.header_h + 8.0;
-        let top = label_y + m.line_h;
+        let chord_y = (!e.score.chords.is_empty()).then_some(label_y + m.line_h);
+        let top = label_y + m.line_h * if chord_y.is_some() { 2.0 } else { 1.0 };
         let avail = m.status_y - 8.0 - top;
         let need = staff_h(sp) + tab_h(gap);
         if need > avail {
@@ -243,7 +246,7 @@ impl Geo {
             ViewMode::Both => 46.0,
             ViewMode::Tab => 74.0,
         };
-        Geo { staff, tab, min_gap, h, label_y, beat_spacing: e.mode == ViewMode::Tab }
+        Geo { staff, tab, min_gap, h, label_y, chord_y, beat_spacing: e.mode == ViewMode::Tab }
     }
 
     /// Vertical extent of the whole system (for barlines, cursor, playhead).
@@ -424,6 +427,7 @@ pub fn draw(e: &mut Editor, c: &mut Canvas) {
         draw_tab_lines(&f, c);
     }
     draw_barlines(&f, c);
+    draw_chord_line(&f, c, cursor_tick);
     // inactive voices first, active voice on top
     let shown = |v: &usize| !f.e.hidden[*v];
     for v in (0..4).filter(|&v| v != f.e.voice).chain([f.e.voice]).filter(shown) {
@@ -441,6 +445,9 @@ pub fn draw(e: &mut Editor, c: &mut Canvas) {
     draw_status(&f, c);
     if f.e.settings.is_some() {
         draw_settings(f.e, c, &f.m);
+    }
+    if f.e.chord_panel.open {
+        draw_chord_panel(f.e, c, &f.m);
     }
     if f.e.browser.is_some() {
         draw_browser(f.e, c, &f.m);
@@ -1179,4 +1186,109 @@ fn draw_browser(e: &Editor, c: &mut Canvas, m: &Metrics) {
         y += entry_h;
     }
     draw_scroll_marks(c, t, top, bottom, first > 0, first + visible < br.songs.len());
+}
+
+/// Chord symbols on their own row above the score (or tab), at their ticks.
+fn draw_chord_line(f: &Frame, c: &mut Canvas, cursor_tick: u32) {
+    let Some(y) = f.g.chord_y else { return };
+    let t = f.t;
+    let mut last_end = f32::MIN;
+    for mark in &f.e.score.chords {
+        let x = f.sx(mark.tick as f64) - 4.0;
+        if x > NOTES_X1 + 20.0 {
+            break;
+        }
+        if x < f.x0 - 30.0 || x < last_end {
+            continue; // off screen, or no room after the previous symbol
+        }
+        let col = if mark.tick == cursor_tick { t.accent } else { t.ink };
+        let w = draw_ui_with_music(c, x, y, f.m.px, col, &crate::chords::display_name(&mark.name));
+        last_end = x + w + f.m.px * 0.5;
+    }
+}
+
+/// Chords screen: filter and insert rows, then a preview of the selected progression.
+fn draw_chord_panel(e: &Editor, c: &mut Canvas, m: &Metrics) {
+    use crate::chord_panel::{CROWS, CSECTIONS};
+    let t = e.theme();
+    let p = &e.chord_panel;
+    let (x, _, w, _) = DIALOG;
+    let key = e.score.bar_at(e.cursor_tick()).settings.key_fifths;
+    let title = format!("Chords in {}", key_name(key).split(" (").next().unwrap_or(""));
+    let (top, bottom) = draw_dialog(c, t, m, &title, "B back");
+
+    // preview at the bottom: numerals, chords in this key, level and uses
+    let preview_h = 3.0 * m.line_h + 16.0;
+    let list_bottom = bottom - preview_h;
+    let py = list_bottom + 12.0;
+    c.rect(x + 16.0, py - 6.0, w - 32.0, 2.0, t.line);
+    match p.selected() {
+        Some(prog) => {
+            let max_x = x + w - 28.0;
+            let chords: Vec<String> = prog.chords_in(key).iter().map(|s| crate::chords::display_name(s)).collect();
+            let mode = if prog.minor { "minor" } else { "major" };
+            let lines = [
+                (prog.numerals.to_string(), t.ink, true),
+                (chords.join("  "), t.accent, false),
+                (format!("{} {} \u{00B7} {}", prog.level.name(), mode, prog.tags), t.dim, false),
+            ];
+            for (i, (text, col, _bold)) in lines.iter().enumerate() {
+                draw_items(c, m, x + 28.0, py + i as f32 * m.line_h, max_x, t.dim, &[item(text.clone(), *col)]);
+            }
+        }
+        None => {
+            c.draw_text(ui(), m.px, x + 28.0, py, t.dim, "No progression matches these filters");
+        }
+    }
+
+    // rows, scrolled so the selected one shows
+    let row_h = m.line_h + 2.0;
+    let mut items: Vec<(f32, Option<usize>, &str)> = Vec::new();
+    let mut y = 0.0;
+    for i in 0..CROWS.len() {
+        if let Some((_, head)) = CSECTIONS.iter().find(|s| s.0 == i) {
+            y += if i == 0 { 0.0 } else { m.px * 0.4 };
+            items.push((y, None, head));
+            y += m.line_h;
+        }
+        items.push((y, Some(i), ""));
+        y += row_h;
+    }
+    let avail = list_bottom - top;
+    let sel_y = items.iter().find(|it| it.1 == Some(p.row)).map(|it| it.0).unwrap_or(0.0);
+    let want = scroll_for(y, avail, sel_y - m.line_h, sel_y + row_h);
+    let mut scroll = items.iter().map(|it| it.0).find(|&iy| iy >= want - 0.5).unwrap_or(0.0);
+    if sel_y + row_h - scroll > avail {
+        scroll = items.iter().map(|it| it.0).find(|&iy| sel_y + row_h - iy <= avail).unwrap_or(sel_y);
+    }
+    let label_w = CROWS.iter().map(|r| ui().measure(m.px, r.label())).fold(0.0, f32::max);
+    let vx = x + 44.0 + label_w + m.px * 1.2;
+    let arrow_w = m.px;
+    for (iy, row, head) in items {
+        let ry = top + iy - scroll;
+        if ry < top - 1.0 || ry + m.line_h > list_bottom + 1.0 {
+            continue;
+        }
+        let Some(i) = row else {
+            c.draw_text(ui_bold(), m.px, x + 28.0, ry, t.accent, head);
+            continue;
+        };
+        let row = CROWS[i];
+        let selected = i == p.row;
+        if selected {
+            c.rect(x + 16.0, ry - 4.0, w - 32.0, row_h - 2.0, t.bg.mix(t.voices[2], 0.28));
+        }
+        c.draw_text(ui(), m.px, x + 44.0, ry, if selected { t.ink } else { t.dim }, row.label());
+        let value = e.chord_value(row);
+        if selected && row.is_action() {
+            draw_ui_with_music(c, vx + arrow_w, ry, m.px, t.accent, &value);
+        } else if selected {
+            c.draw_text(ui_bold(), m.px, vx, ry, t.accent, "\u{2039}");
+            let vw = draw_ui_with_music(c, vx + arrow_w, ry, m.px, t.ink, &value);
+            c.draw_text(ui_bold(), m.px, vx + arrow_w * 1.5 + vw, ry, t.accent, "\u{203A}");
+        } else {
+            draw_ui_with_music(c, vx + arrow_w, ry, m.px, t.ink, &value);
+        }
+    }
+    draw_scroll_marks(c, t, top, list_bottom, scroll > 0.5, scroll + avail < y - 0.5);
 }

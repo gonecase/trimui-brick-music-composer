@@ -202,3 +202,61 @@ fn hidden_voice_and_open_screen() {
     }
     render(&mut e, "satb_settings_file");
 }
+
+/// Open Settings > Chords > Progressions.
+fn open_chords(e: &mut Editor) {
+    e.input(Input::Press(Button::Fn1));
+    for _ in 0..13 {
+        e.input(Input::Press(Button::Down));
+    }
+    e.input(Input::Press(Button::A));
+}
+
+#[test]
+fn chord_progressions() {
+    // screen: filters and preview
+    let mut e = Editor::new(Score::empty());
+    open_chords(&mut e);
+    assert!(e.chord_panel.open);
+    for _ in 0..3 {
+        e.input(Input::Press(Button::Down));
+    }
+    for _ in 0..22 {
+        e.input(Input::Press(Button::Right)); // progression 23: I V6 vi V I
+    }
+    render(&mut e, "satb_chords_screen");
+
+    // insert in four voices, notation and tab
+    for _ in 0..3 {
+        e.input(Input::Press(Button::Down));
+    }
+    e.input(Input::Press(Button::A));
+    assert!(!e.chord_panel.open && e.settings.is_none());
+    assert_eq!(e.score.chords.len(), 5);
+    e.mode = ViewMode::Both;
+    render(&mut e, "satb_chords_both");
+    e.mode = ViewMode::Notation;
+    e.two_staves = true;
+    render(&mut e, "satb_chords_notation");
+    e.mode = ViewMode::Tab;
+    render(&mut e, "satb_chords_tab");
+}
+
+#[test]
+fn chord_progression_minor_key_bass_only() {
+    let mut score = Score::demo();
+    score.set_settings(0, BarSettings { beats_per_bar: 3, beat_unit: 4, key_fifths: -3 });
+    let mut e = Editor::new(score);
+    open_chords(&mut e);
+    e.input(Input::Press(Button::Right)); // mode: major
+    e.input(Input::Press(Button::Right)); // mode: minor
+    for _ in 0..5 {
+        e.input(Input::Press(Button::Down));
+    }
+    e.input(Input::Press(Button::Right)); // write: bass roots
+    e.input(Input::Press(Button::Down));
+    e.input(Input::Press(Button::Down));
+    e.input(Input::Press(Button::A)); // random minor progression
+    assert!(e.score.chords.len() >= 4);
+    render(&mut e, "satb_chords_minor_bass");
+}

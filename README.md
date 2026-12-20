@@ -107,6 +107,7 @@ Up/Down choose a row, Left/Right change it, A runs an action, FN1 or B close.
   plain text in `apps/satb/src/words/` (about 440 adjectives, 670 nouns, plus places, times
   of day and seasons): edit them and rebuild. `cargo test -p satb sample_titles -- --ignored
   --nocapture` prints a fresh batch of names.
+- Chords: Progressions opens the chords screen (below).
 - Voices: show or hide soprano, alto, tenor, bass. Hidden voices are not drawn, are skipped
   by L1/R1, and are left out of the guitar fingering; they still play. One voice always
   stays shown.
@@ -120,6 +121,31 @@ Files: each song is `data/satb/songs/song-<created time>.satb.json`; view, stave
 theme, hidden voices and the open song are in `data/satb/prefs.json`. A score saved by an
 earlier version as `data/satb/current.satb.json` is moved into the songs folder on first
 start (the old file is kept as `current.satb.json.migrated`).
+
+## Chords
+
+Settings > Chords > Progressions. The 81 progressions come from
+[Building progressions](https://www.arjunashankar.com/log/progressions-explained) (used with
+the author's permission), written there in C and transposed here to the key of the cursor's
+bar: major progressions to the major tonic, minor ones to the relative minor.
+
+- Find: mode (major and minor, major, minor), level (Beginner to Advanced+), uses (a tag such
+  as inversions, secondary dominant, borrowed, neapolitan).
+- Progression: Left/Right steps through the matches. The bottom of the screen shows its
+  numerals, its chords in this key, and its level and tags.
+- Each chord: 2 bars, 1 bar, half a bar or 1 beat (of the bar it starts in).
+- Write: all four voices, bass roots only, bass as written (inversions and pedal tones),
+  soprano, alto and tenor (keeping your bass), or chord symbols only.
+- Insert writes the selected progression from the start of the cursor's bar; Random picks
+  one of the matches and inserts it. Notes already in that span are replaced in the voices
+  being written; notes before and after are kept.
+- Chord here: Left/Right sets the chord symbol at the selected note from the common chords
+  of the key (or none).
+
+Four-part voicing keeps root and third (and the seventh), keeps each voice in its range
+(S C4-G5, A G3-D5, T C3-G4, B E2-D4), moves each voice as little as possible and avoids
+parallel fifths and octaves. Chord symbols appear on their own line under the bar numbers,
+above the notation and the tab, once the song has any.
 
 ## Colour themes
 

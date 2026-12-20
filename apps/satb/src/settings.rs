@@ -19,6 +19,7 @@ pub enum Row {
     New,
     /// Show or hide voice 0..4.
     Voice(usize),
+    Chords,
     View,
     Staves,
     TextZoom,
@@ -28,7 +29,7 @@ pub enum Row {
     Controls,
 }
 
-pub const ROWS: [Row; 20] = [
+pub const ROWS: [Row; 21] = [
     Row::Beats,
     Row::Unit,
     Row::Key,
@@ -42,6 +43,7 @@ pub const ROWS: [Row; 20] = [
     Row::Voice(1),
     Row::Voice(2),
     Row::Voice(3),
+    Row::Chords,
     Row::View,
     Row::Staves,
     Row::TextZoom,
@@ -52,7 +54,7 @@ pub const ROWS: [Row; 20] = [
 ];
 
 /// Section headings: (first row, heading). The bar heading is drawn with the bar number.
-pub const SECTIONS: [(usize, &str); 5] = [(0, "Bar"), (3, "Song"), (6, "File"), (9, "Voices"), (13, "App")];
+pub const SECTIONS: [(usize, &str); 6] = [(0, "Bar"), (3, "Song"), (6, "File"), (9, "Voices"), (13, "Chords"), (14, "App")];
 
 const UNITS: [u32; 4] = [2, 4, 8, 16];
 const TITLE_CHARS: &str = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-'.!&";
@@ -80,7 +82,7 @@ impl Settings {
 impl Row {
     /// Rows that do something with A instead of holding a value.
     pub fn is_action(self) -> bool {
-        matches!(self, Row::Save | Row::Open | Row::New | Row::Controls)
+        matches!(self, Row::Save | Row::Open | Row::New | Row::Chords | Row::Controls)
     }
 
     pub fn label(self) -> &'static str {
@@ -96,6 +98,7 @@ impl Row {
             Row::Open => "Open",
             Row::New => "New song",
             Row::Voice(v) => VOICES[v],
+            Row::Chords => "Progressions",
             Row::View => "View",
             Row::Staves => "Notation staves",
             Row::TextZoom => "Text size",
@@ -127,6 +130,7 @@ impl Editor {
             Row::Save => "A save now".to_string(),
             Row::Open => "A choose a song".to_string(),
             Row::New => "A start a new song".to_string(),
+            Row::Chords => "A add chords".to_string(),
             Row::Voice(v) => if self.hidden[v] { "hidden" } else { "shown" }.to_string(),
             Row::View => self.mode.name().to_string(),
             Row::Staves => if self.two_staves { "two, split at C4" } else { "one, 8vb" }.to_string(),
@@ -163,6 +167,7 @@ impl Editor {
             Button::A if st.row() == Row::Title => self.start_title_edit(),
             Button::A if st.row() == Row::Controls => self.settings.as_mut().unwrap().help = true,
             Button::A if st.row() == Row::Save => self.save_now(),
+            Button::A if st.row() == Row::Chords => self.open_chords(),
             Button::A if st.row() == Row::Open => {
                 self.settings = None;
                 self.open_browser();
@@ -234,7 +239,7 @@ impl Editor {
                 return;
             }
             // file actions only run with A
-            Row::Save | Row::Open | Row::New => return,
+            Row::Save | Row::Open | Row::New | Row::Chords => return,
             Row::Voice(v) => {
                 self.set_hidden(v, !self.hidden[v]);
                 return;

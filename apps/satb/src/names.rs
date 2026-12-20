@@ -63,6 +63,11 @@ impl Rng {
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
+    /// A number below `n` (n > 0).
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+
     fn pick(&mut self, list: &[&'static str]) -> &'static str {
         list[(self.next() % list.len() as u64) as usize]
     }
