@@ -4,7 +4,8 @@ use crate::library;
 use crate::model::{spell, step_to_midi, Dur, Note, Score, DEFAULT_STEP, MIDI_RANGE, TPQ};
 use crate::settings::Settings;
 use crate::tab::{self, Fingering};
-use brick_audio::{NoteEvent, SharedSynth, SAMPLE_RATE};
+use brick_audio::{ClickEvent, ClickLevel, NoteEvent, SharedSynth, SAMPLE_RATE};
+use crate::metronome::Metronome;
 use brick_core::{theme_index, App, Button, Canvas, Input, Theme, THEMES};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -54,6 +55,8 @@ struct Prefs {
     tab_zoom: u32,
     #[serde(default)]
     hidden: [bool; 4],
+    #[serde(default)]
+    metronome: Metronome,
     /// File name of the open song in the songs folder.
     #[serde(default)]
     current: String,
@@ -98,6 +101,11 @@ pub struct Editor {
     pub browser: Option<Browser>,
     /// Chords screen (Settings > Chords) and its choices.
     pub chord_panel: crate::chord_panel::ChordPanel,
+    pub metronome: Metronome,
+    /// Samples of count-in before the playhead starts moving.
+    play_offset: u64,
+    /// Recent taps of "Tap tempo".
+    taps: Vec<Instant>,
     /// Show the desktop keyboard keys on the controls page.
     pub desktop_keys: bool,
     /// Bumped on every score change; invalidates the fingering cache.
@@ -133,6 +141,9 @@ impl Editor {
             hidden: [false; 4],
             browser: None,
             chord_panel: Default::default(),
+            metronome: Metronome::default(),
+            play_offset: 0,
+            taps: Vec::new(),
             desktop_keys: false,
             rev: 0,
             fingering: None,
@@ -162,6 +173,7 @@ impl Editor {
                 self.two_staves = p.two_staves;
                 let z = |v: u32| v.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
                 (self.text_zoom, self.notation_zoom, self.tab_zoom) = (z(p.text_zoom), z(p.notation_zoom), z(p.tab_zoom));
+                self.metronome = p.metronome;
                 self.hidden = if p.hidden.iter().all(|&h| h) { [false; 4] } else { p.hidden };
                 current = p.current;
             }
@@ -305,6 +317,7 @@ impl Editor {
             notation_zoom: self.notation_zoom,
             tab_zoom: self.tab_zoom,
             hidden: self.hidden,
+            metronome: self.metronome,
             current: self.file.clone().unwrap_or_default(),
         };
         match serde_json::to_string_pretty(&prefs) {
@@ -592,11 +605,7 @@ impl Editor {
     }
 
     fn toggle_play(&mut self) {
-        let Some(synth) = self.synth.clone() else { return };
-        let Ok(mut s) = synth.lock() else { return };
-        if s.is_playing() {
-            s.stop();
-            self.play_from = None;
+        if self.stop_playing() {
             return;
         }
         // start at the beginning of the cursor's bar
@@ -621,8 +630,91 @@ impl Editor {
                 t += n.ticks();
             }
         }
-        s.play(events);
+        // clicks to the end of the last bar with notes
+        let clicks = if self.metronome.on {
+            let end = self.score.total_ticks().max(from + 1);
+            let last = self.score.bar_at(end - 1);
+            self.metronome.clicks(&self.score, from, last.end())
+        } else {
+            Vec::new()
+        };
+        self.start_sequence(from, events, clicks);
+    }
+
+    /// Clicks only, from the cursor's bar, for ten minutes or until Start.
+    pub fn start_metronome_only(&mut self) {
+        self.stop_playing();
+        let from = self.score.bar_at(self.cursor_tick()).start;
+        let ticks = (600.0 * SAMPLE_RATE as f64 / self.samples_per_tick()) as u32;
+        let clicks = self.metronome.clicks(&self.score, from, from + ticks);
+        self.start_sequence(from, Vec::new(), clicks);
+        self.message = "Metronome: Start stops".into();
+    }
+
+    /// Stop playback if it is running; true if it was.
+    fn stop_playing(&mut self) -> bool {
+        let Some(synth) = self.synth.clone() else { return false };
+        let Ok(mut s) = synth.lock() else { return false };
+        if s.is_playing() {
+            s.stop();
+            self.play_from = None;
+            return true;
+        }
+        false
+    }
+
+    /// Play notes and clicks from tick `from`, after the count-in.
+    fn start_sequence(&mut self, from: u32, mut events: Vec<NoteEvent>, clicks: Vec<(f64, ClickLevel)>) {
+        let Some(synth) = self.synth.clone() else { return };
+        let Ok(mut s) = synth.lock() else { return };
+        let spt = self.samples_per_tick();
+        let (count_ticks, count_clicks) = self.metronome.count_in_clicks(&self.score, from);
+        let offset = (count_ticks as f64 * spt) as u64;
+        for e in &mut events {
+            e.start += offset;
+        }
+        let mut all: Vec<ClickEvent> =
+            count_clicks.into_iter().map(|(t, level)| ClickEvent { start: (t * spt) as u64, level }).collect();
+        all.extend(clicks.into_iter().map(|(t, level)| ClickEvent { start: offset + ((t - from as f64) * spt) as u64, level }));
+        s.click_sound = self.metronome.sound.sound();
+        s.click_volume = self.metronome.volume as f32 / 100.0;
+        s.play_with_clicks(events, all);
         self.play_from = Some(from);
+        self.play_offset = offset;
+    }
+
+    /// One click so a sound or volume change can be heard (not while playing).
+    pub(crate) fn preview_click(&mut self) {
+        let Some(synth) = self.synth.clone() else { return };
+        let Ok(mut s) = synth.lock() else { return };
+        if s.is_playing() {
+            return;
+        }
+        s.click_sound = self.metronome.sound.sound();
+        s.click_volume = self.metronome.volume as f32 / 100.0;
+        s.play_with_clicks(Vec::new(), vec![ClickEvent { start: 0, level: ClickLevel::Accent }]);
+    }
+
+    /// Tap tempo: the beat is the metronome's beat at the cursor; taps more than 2 s apart
+    /// start over. Sets the song tempo from the last few taps.
+    pub(crate) fn tap_tempo(&mut self) {
+        let now = Instant::now();
+        if self.taps.last().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(2)) {
+            self.taps.clear();
+        }
+        self.taps.push(now);
+        if self.taps.len() > 6 {
+            self.taps.remove(0);
+        }
+        if self.taps.len() < 2 {
+            self.message = "Keep tapping".into();
+            return;
+        }
+        let span = now.duration_since(self.taps[0]).as_secs_f64() / (self.taps.len() - 1) as f64;
+        let (beat, _) = self.metronome.pulse(&self.score.bar_at(self.cursor_tick()).settings);
+        let quarter_bpm = 60.0 / span * beat as f64 / TPQ as f64;
+        self.score.tempo = (quarter_bpm.round() as u32).clamp(20, 300);
+        self.changed();
     }
 
     pub fn samples_per_tick(&self) -> f64 {
@@ -633,7 +725,8 @@ impl Editor {
     pub fn playhead(&self) -> Option<f64> {
         let from = self.play_from?;
         let pos = self.synth.as_ref()?.lock().ok()?.position()?;
-        Some(from as f64 + pos as f64 / self.samples_per_tick())
+        // during the count-in the playhead waits at the start
+        Some(from as f64 + pos.saturating_sub(self.play_offset) as f64 / self.samples_per_tick())
     }
 }
 
@@ -922,6 +1015,25 @@ mod tests {
         e.input(Press(Button::Left));
         e.input(Press(Button::Left));
         assert!(e.score.chords.is_empty(), "back to none");
+    }
+
+    #[test]
+    fn metronome_prefs_and_tap_tempo() {
+        let dir = temp_dir("metronome");
+        let mut e = Editor::new(Score::demo()).with_library(dir.clone());
+        e.metronome.on = true;
+        e.metronome.count_in = 2;
+        e.metronome.sound = crate::metronome::SoundName::Wood;
+        e.save();
+        let e2 = Editor::new(Score::empty()).with_library(dir.clone());
+        assert_eq!(e2.metronome, e.metronome);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // two taps half a second apart in 4/4: about 120
+        let t0 = Instant::now() - Duration::from_millis(500);
+        e.taps = vec![t0];
+        e.tap_tempo();
+        assert!((118..=122).contains(&e.score.tempo), "{}", e.score.tempo);
     }
 
     #[test]

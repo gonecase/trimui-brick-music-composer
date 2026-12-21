@@ -99,7 +99,7 @@ fn key_and_meter_changes() {
 fn controls_page() {
     let mut e = Editor::new(Score::demo()).with_desktop_keys(true);
     e.input(Input::Press(Button::Fn1));
-    for _ in 0..20 {
+    for _ in 0..40 {
         e.input(Input::Press(Button::Down)); // last row: Controls
     }
     e.input(Input::Press(Button::A));
@@ -259,4 +259,17 @@ fn chord_progression_minor_key_bass_only() {
     e.input(Input::Press(Button::A)); // random minor progression
     assert!(e.score.chords.len() >= 4);
     render(&mut e, "satb_chords_minor_bass");
+}
+
+#[test]
+fn metronome_settings() {
+    let mut e = Editor::new(Score::demo());
+    e.input(Input::Press(Button::Fn1));
+    let row = satb::settings::ROWS.iter().position(|r| *r == satb::settings::Row::Subdivide).unwrap();
+    for _ in 0..row {
+        e.input(Input::Press(Button::Down));
+    }
+    e.input(Input::Press(Button::Right));
+    assert_eq!(e.metronome.subdivide, 2);
+    render(&mut e, "satb_settings_metronome");
 }

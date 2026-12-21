@@ -108,6 +108,13 @@ Up/Down choose a row, Left/Right change it, A runs an action, FN1 or B close.
   of day and seasons): edit them and rebuild. `cargo test -p satb sample_titles -- --ignored
   --nocapture` prints a fresh batch of names.
 - Chords: Progressions opens the chords screen (below).
+- Metronome: click while playing (on/off), count-in (none, 1 or 2 bars, before Start plays;
+  works with the click off too), accent on the first beat, 6/8, 9/8 and 12/8 counted in
+  dotted beats or every eighth, subdivide (off, 2, 3 or 4 per beat), sound (click,
+  woodblock, beep; changing it plays a sample), volume (10-100%), tap tempo (tap A in time
+  with the beat; Left/Right nudge the song tempo), and metronome only (clicks from the
+  cursor's bar at the song tempo, following time signature changes, until Start). Saved in
+  prefs.json.
 - Voices: show or hide soprano, alto, tenor, bass. Hidden voices are not drawn, are skipped
   by L1/R1, and are left out of the guitar fingering; they still play. One voice always
   stays shown.

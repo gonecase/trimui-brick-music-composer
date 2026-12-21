@@ -20,6 +20,15 @@ pub enum Row {
     /// Show or hide voice 0..4.
     Voice(usize),
     Chords,
+    Click,
+    CountIn,
+    Accent,
+    Compound,
+    Subdivide,
+    ClickSound,
+    ClickVolume,
+    TapTempo,
+    MetronomeOnly,
     View,
     Staves,
     TextZoom,
@@ -29,7 +38,7 @@ pub enum Row {
     Controls,
 }
 
-pub const ROWS: [Row; 21] = [
+pub const ROWS: [Row; 30] = [
     Row::Beats,
     Row::Unit,
     Row::Key,
@@ -44,6 +53,15 @@ pub const ROWS: [Row; 21] = [
     Row::Voice(2),
     Row::Voice(3),
     Row::Chords,
+    Row::Click,
+    Row::CountIn,
+    Row::Accent,
+    Row::Compound,
+    Row::Subdivide,
+    Row::ClickSound,
+    Row::ClickVolume,
+    Row::TapTempo,
+    Row::MetronomeOnly,
     Row::View,
     Row::Staves,
     Row::TextZoom,
@@ -54,7 +72,8 @@ pub const ROWS: [Row; 21] = [
 ];
 
 /// Section headings: (first row, heading). The bar heading is drawn with the bar number.
-pub const SECTIONS: [(usize, &str); 6] = [(0, "Bar"), (3, "Song"), (6, "File"), (9, "Voices"), (13, "Chords"), (14, "App")];
+pub const SECTIONS: [(usize, &str); 7] =
+    [(0, "Bar"), (3, "Song"), (6, "File"), (9, "Voices"), (13, "Chords"), (14, "Metronome"), (23, "App")];
 
 const UNITS: [u32; 4] = [2, 4, 8, 16];
 const TITLE_CHARS: &str = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-'.!&";
@@ -82,7 +101,7 @@ impl Settings {
 impl Row {
     /// Rows that do something with A instead of holding a value.
     pub fn is_action(self) -> bool {
-        matches!(self, Row::Save | Row::Open | Row::New | Row::Chords | Row::Controls)
+        matches!(self, Row::Save | Row::Open | Row::New | Row::Chords | Row::MetronomeOnly | Row::Controls)
     }
 
     pub fn label(self) -> &'static str {
@@ -99,6 +118,15 @@ impl Row {
             Row::New => "New song",
             Row::Voice(v) => VOICES[v],
             Row::Chords => "Progressions",
+            Row::Click => "Click",
+            Row::CountIn => "Count-in",
+            Row::Accent => "Accent",
+            Row::Compound => "6/8, 9/8, 12/8",
+            Row::Subdivide => "Subdivide",
+            Row::ClickSound => "Sound",
+            Row::ClickVolume => "Volume",
+            Row::TapTempo => "Tap tempo",
+            Row::MetronomeOnly => "Metronome only",
             Row::View => "View",
             Row::Staves => "Notation staves",
             Row::TextZoom => "Text size",
@@ -131,6 +159,22 @@ impl Editor {
             Row::Open => "A choose a song".to_string(),
             Row::New => "A start a new song".to_string(),
             Row::Chords => "A add chords".to_string(),
+            Row::Click => if self.metronome.on { "on while playing" } else { "off" }.to_string(),
+            Row::CountIn => match self.metronome.count_in {
+                0 => "none".to_string(),
+                1 => "1 bar".to_string(),
+                n => format!("{n} bars"),
+            },
+            Row::Accent => if self.metronome.accent { "first beat" } else { "off" }.to_string(),
+            Row::Compound => if self.metronome.compound { "count dotted beats" } else { "count every eighth" }.to_string(),
+            Row::Subdivide => match self.metronome.subdivide {
+                1 => "off".to_string(),
+                n => format!("{n} per beat"),
+            },
+            Row::ClickSound => self.metronome.sound.name().to_string(),
+            Row::ClickVolume => format!("{}%", self.metronome.volume),
+            Row::TapTempo => format!("\u{2669} = {}  \u{00B7}  tap A", self.score.tempo),
+            Row::MetronomeOnly => "A start (Start stops)".to_string(),
             Row::Voice(v) => if self.hidden[v] { "hidden" } else { "shown" }.to_string(),
             Row::View => self.mode.name().to_string(),
             Row::Staves => if self.two_staves { "two, split at C4" } else { "one, 8vb" }.to_string(),
@@ -168,6 +212,11 @@ impl Editor {
             Button::A if st.row() == Row::Controls => self.settings.as_mut().unwrap().help = true,
             Button::A if st.row() == Row::Save => self.save_now(),
             Button::A if st.row() == Row::Chords => self.open_chords(),
+            Button::A if st.row() == Row::TapTempo => self.tap_tempo(),
+            Button::A if st.row() == Row::MetronomeOnly => {
+                self.settings = None;
+                self.start_metronome_only();
+            }
             Button::A if st.row() == Row::Open => {
                 self.settings = None;
                 self.open_browser();
@@ -239,7 +288,33 @@ impl Editor {
                 return;
             }
             // file actions only run with A
-            Row::Save | Row::Open | Row::New | Row::Chords => return,
+            Row::Save | Row::Open | Row::New | Row::Chords | Row::MetronomeOnly => return,
+            Row::Click | Row::CountIn | Row::Accent | Row::Compound | Row::Subdivide | Row::ClickSound | Row::ClickVolume => {
+                let m = &mut self.metronome;
+                match row {
+                    Row::Click => m.on = !m.on,
+                    Row::CountIn => m.count_in = (m.count_in as i32 + d).rem_euclid(3) as u32,
+                    Row::Accent => m.accent = !m.accent,
+                    Row::Compound => m.compound = !m.compound,
+                    Row::Subdivide => m.subdivide = (m.subdivide as i32 - 1 + d).rem_euclid(4) as u32 + 1,
+                    Row::ClickSound => {
+                        let all = crate::metronome::SoundName::ALL;
+                        let i = all.iter().position(|&s| s == m.sound).unwrap_or(0) as i32;
+                        m.sound = all[(i + d).rem_euclid(all.len() as i32) as usize];
+                    }
+                    _ => m.volume = (m.volume as i32 + 10 * d).clamp(10, 100) as u32,
+                }
+                if matches!(row, Row::ClickSound | Row::ClickVolume | Row::Accent) {
+                    self.preview_click();
+                }
+                self.prefs_changed();
+                return;
+            }
+            Row::TapTempo => {
+                self.score.tempo = (self.score.tempo as i32 + d).clamp(20, 300) as u32;
+                self.changed();
+                return;
+            }
             Row::Voice(v) => {
                 self.set_hidden(v, !self.hidden[v]);
                 return;

@@ -4,6 +4,7 @@ pub mod chord_panel;
 pub mod chords;
 pub mod editor;
 pub mod library;
+pub mod metronome;
 pub mod model;
 pub mod names;
 pub mod settings;

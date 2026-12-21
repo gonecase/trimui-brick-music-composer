@@ -1095,7 +1095,7 @@ const CONTROLS: [(&str, &str, &str); 14] = [
     ("L1 / R1", "previous / next voice", "Q / E"),
     ("L2 / R2", "shorter / longer", "1 / 3"),
     ("Select", "note / rest", "Shift"),
-    ("Start", "play / stop", "Enter"),
+    ("Start", "play / stop (click and count-in: FN1 > Metronome)", "Enter"),
     ("FN1", "settings", "Tab"),
     ("FN2", "guitar string (tab views)", "O"),
     ("Menu", "save and quit", "Esc"),
