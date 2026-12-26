@@ -87,11 +87,15 @@ decides what comes next: another step of the course, or in free practice the lev
 
 ### Course
 
-The app starts in the course: 39 units in seven grades, from open position through fifth, second,
+The app starts in the course: 44 units in eight grades, from open position through fifth, second,
 fourth, seventh and ninth to all of them. A unit has one position and key (or a mix that repeats what
 came before) and five steps: scale, rhythm on one open string, pitches in even notes,
 melody, and several notes at once (pairs, chords, or a melody over held bass notes). Where a position
 is new, rhythms and leaps get easier again.
+
+Dynamics, articulation and dances start in grade 3, repeats in grade 5, shifts within a phrase and a
+moving second voice in grade 6. Grade 8 is about what scores have besides the notes: repeats and
+endings, two moving voices, shifts, high positions, and whole pieces of 16 to 24 bars.
 
 - "Too easy" skips a step, and whole units when you say it again and again. "Easy" and "just right"
   go on, "hard" repeats the step with new music, "too hard" goes back one step in the unit.
@@ -110,6 +114,8 @@ Menu > Mode.
 - Levels add eighths, dotted notes, rests, syncopation, sixteenths and triplets, more keys, key
   changes, accidentals, higher positions, position shifts, two-note chords and compound time. The
   menu can fix any of these: key, mode, key changes, time, accidentals, chords, strings, length.
+- From level 9 the music has dynamics and articulation, from 15 repeats and endings. The guitar plays
+  them, and the metronome, the moving line and the bars you read follow repeats and "rit.".
 - Each locked position has its own level. A new one starts a bit below your best level.
 - A locked position covers four frets, plus a stretch to the fifth.
 - "Shift to" adds a second position; the music moves between the two every four bars.

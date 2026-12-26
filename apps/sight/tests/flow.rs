@@ -572,3 +572,252 @@ fn drills_from_the_menu_and_from_today() {
     let mut buf = vec![0.0f32; 4800];
     synth.lock().unwrap().render(&mut buf);
 }
+
+/// A piece of the course with something special in it.
+fn lesson(d: &std::path::Path, id: &str, good: impl Fn(&sight::music::Piece) -> bool) -> (Trainer, SharedSynth) {
+    let (mut t, synth) = trainer(d);
+    t.prefs.scan = 0;
+    t.prefs.metronome.on = false;
+    t.prefs.place = Some((id.into(), 4));
+    for _ in 0..500 {
+        t.new_piece();
+        if good(&t.piece) {
+            t.message.clear();
+            return (t, synth);
+        }
+    }
+    panic!("no such piece in {id}");
+}
+
+/// Written bars that are passed until the app stops, and the seconds from the first one.
+fn walk(t: &mut Trainer, synth: &SharedSynth) -> (Vec<usize>, f32) {
+    let mut buf = vec![0.0f32; 480 * 2];
+    let (mut bars, mut n) = (Vec::new(), 0);
+    let mut last = f64::MAX;
+    for _ in 0..40_000 {
+        synth.lock().unwrap().render(&mut buf);
+        t.update();
+        if t.run.is_none() {
+            return (bars, n as f32 / 100.0);
+        }
+        if t.count_in().is_some() {
+            continue;
+        }
+        n += 1;
+        let here = t.here();
+        let bar = t.piece.bar_at(here as u32);
+        // a new bar, or the same one from its start
+        if bars.last() != Some(&bar) || here < last {
+            bars.push(bar);
+        }
+        last = here;
+    }
+    panic!("never ended");
+}
+
+#[test]
+fn repeats_are_played_and_counted() {
+    let d = dir("repeats");
+    let ways: [&dyn Fn(&sight::music::Piece) -> bool; 3] = [
+        &|p| p.marks.sections.iter().any(|s| s.endings) && p.marks.rit.is_none(),
+        &|p| p.marks.fine.is_some() && p.marks.rit.is_none(),
+        &|p| p.pickup && p.marks.sections.len() > 1 && p.marks.rit.is_none(),
+    ];
+    for (i, way) in ways.into_iter().enumerate() {
+        let (mut t, synth) = lesson(&d, if i == 1 { "8.5" } else { "8.1" }, way);
+        let order = t.piece.order();
+        assert!(order.len() > t.piece.bars.len());
+        let bar_seconds = t.piece.meter.ticks() as f32 / t.piece.meter.pulse() as f32 * 60.0 / t.tempo as f32;
+        press(&mut t, Button::Start);
+        let (bars, seconds) = walk(&mut t, &synth);
+        assert_eq!(bars, order);
+        assert!((seconds - bar_seconds * order.len() as f32).abs() < 0.1, "{seconds}");
+        assert!(t.read.iter().all(|&r| r) && t.read.len() == t.piece.bars.len());
+        press(&mut t, Button::A);
+        let e = t.progress.entries.last().unwrap();
+        assert_eq!((e.bars as usize, e.missed.len()), (order.len(), 0));
+        assert!((e.seconds as f32 - seconds).abs() < 1.0);
+    }
+}
+
+#[test]
+fn repeats_from_a_chosen_bar() {
+    let d = dir("repeat_from");
+    let (mut t, synth) = lesson(&d, "8.1", |p| p.marks.sections.first().is_some_and(|s| s.endings && s.end == 8 && s.start == 0));
+    let order = t.piece.order();
+    for _ in 0..5 {
+        press(&mut t, Button::Right);
+    }
+    press(&mut t, Button::A);
+    assert_eq!(t.here(), t.piece.bars[5].start as f64);
+    assert_eq!(walk(&mut t, &synth).0, order[5..]);
+    // stop in the second pass: what was passed is read
+    for _ in 0..7 {
+        press(&mut t, Button::Right);
+    }
+    press(&mut t, Button::Start);
+    let mut buf = vec![0.0f32; 4800];
+    while !(t.repeating() && t.here() > t.piece.bars[2].start as f64 + 2.0) {
+        synth.lock().unwrap().render(&mut buf);
+        t.update();
+    }
+    press(&mut t, Button::Start);
+    let read: Vec<usize> = (0..t.read.len()).filter(|&b| t.read[b]).collect();
+    assert_eq!(read, [0, 1, 7], "from the first ending back to the start");
+    // one bar by itself: the second ending
+    t.prefs.mark = true;
+    t.bar = 8;
+    t.read[8] = true;
+    press(&mut t, Button::Select);
+    assert!(t.marking);
+    t.bar = 8;
+    press(&mut t, Button::X);
+    let (bars, seconds) = walk(&mut t, &synth);
+    assert_eq!(bars, [8]);
+    assert!(seconds < 5.0 && t.marking && t.bar == 8);
+}
+
+#[test]
+fn look_ahead_follows_a_repeat() {
+    let d = dir("repeat_ahead");
+    let (mut t, synth) = lesson(&d, "8.1", |p| p.marks.sections.first().is_some_and(|s| s.start == 0 && s.end == 4) && p.marks.sections[0].endings);
+    t.prefs.look_ahead = true;
+    t.bar = 3;
+    press(&mut t, Button::Start);
+    let mut buf = vec![0.0f32; 960];
+    let mut seen = Vec::new();
+    while t.run.is_some() {
+        synth.lock().unwrap().render(&mut buf);
+        t.update();
+        let hidden: Vec<usize> = (0..t.piece.bars.len()).filter(|&b| t.hidden(b)).collect();
+        assert!(hidden.len() < 2);
+        if !hidden.is_empty() && seen.last() != Some(&hidden[0]) {
+            seen.push(hidden[0]);
+        }
+    }
+    assert_eq!(seen, t.piece.order()[3..]);
+}
+
+/// Loudest sample in each part of a run; every part is `ms` long.
+fn levels(t: &mut Trainer, synth: &SharedSynth, ms: usize) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut buf = vec![0.0f32; 96 * ms];
+    while t.run.is_some() {
+        synth.lock().unwrap().render(&mut buf);
+        out.push(buf.iter().fold(0.0f32, |a, b| a.max(b.abs())));
+        t.update();
+    }
+    out
+}
+
+/// Sixteen quarter notes on one pitch.
+fn plain(t: &mut Trainer) {
+    use sight::music::{Bar, Note, Piece, Pitch};
+    let p = Pitch { step: 5, alter: 0, midi: 69, string: 5, fret: 5 };
+    let notes = (0..16).map(|i| Note { start: i * 12, ticks: 12, pitches: vec![p], tied: false, triplet: false }).collect();
+    let bars = (0..4).map(|b| Bar { start: b * 48, key: 0, minor: false, position: 5 }).collect();
+    t.piece = Piece { bars, notes, ..Default::default() };
+    (t.read, t.missed) = (vec![false; 4], vec![false; 4]);
+    t.tempo = 60;
+    t.prefs.metronome.on = false;
+    t.prefs.guitar = false;
+}
+
+#[test]
+fn dynamics_and_articulation_are_heard() {
+    use sight::music::{Hairpin, Loud, Touch};
+    let d = dir("heard");
+    let (mut t, synth) = free(&d);
+    plain(&mut t);
+    press(&mut t, Button::A);
+    let even = levels(&mut t, &synth, 100);
+    plain(&mut t);
+    let m = &mut t.piece.marks;
+    m.dynamics = vec![(0, Loud::P), (48, Loud::F), (144, Loud::P)];
+    m.hairpins = vec![Hairpin { from: 96, to: 144, start: Loud::F, end: Loud::P }];
+    m.touches = vec![(12, Touch::Staccato), (24, Touch::Accent), (36, Touch::Tenuto)];
+    m.slurs = vec![(156, 168)];
+    press(&mut t, Button::A);
+    let marked = levels(&mut t, &synth, 100);
+    // tenths of a second of a note that starts at a second
+    let peak = |v: &[f32], s: usize| v[s * 10 + 1..s * 10 + 4].iter().fold(0.0f32, |a, &b| a.max(b));
+    assert!((peak(&even, 0) - peak(&even, 4)).abs() < 0.01, "even without marks");
+    assert!(peak(&marked, 4) > 2.0 * peak(&marked, 0), "f and p");
+    assert!(peak(&marked, 2) > 1.25 * peak(&marked, 0), "an accent");
+    let fall: Vec<f32> = (8..13).map(|s| peak(&marked, s)).collect();
+    assert!(fall.windows(2).all(|w| w[1] < w[0] * 0.95), "softer little by little: {fall:?}");
+    // a staccato note is silent in its second half, a plain one is not
+    assert!(marked[17] < 0.01 && marked[7] > 0.02, "{} {}", marked[17], marked[7]);
+    assert!(peak(&marked, 14) < 0.9 * peak(&marked, 13), "the left hand plays softer");
+}
+
+#[test]
+fn clicks_line_and_music_slow_down_together() {
+    let d = dir("rit");
+    let (mut t, synth) = free(&d);
+    plain(&mut t);
+    press(&mut t, Button::A);
+    let even = levels(&mut t, &synth, 100).len();
+    plain(&mut t);
+    t.piece.marks.rit = Some(96);
+    press(&mut t, Button::A);
+    let slow = levels(&mut t, &synth, 100).len();
+    // eight beats that get up to 1.6 times as long
+    assert!((slow as i32 - even as i32 - 24).abs() <= 2, "{even} {slow}");
+    // every click comes when the line is on a beat
+    plain(&mut t);
+    t.piece.marks.rit = Some(96);
+    t.prefs.metronome.on = true;
+    press(&mut t, Button::Start);
+    let mut buf = vec![0.0f32; 960];
+    let (mut quiet, mut beats) = (true, Vec::new());
+    while t.run.is_some() {
+        let before = t.here();
+        synth.lock().unwrap().render(&mut buf);
+        let loud = buf.iter().any(|x| x.abs() > 0.02);
+        t.update();
+        if loud && quiet && t.run.is_some() && t.count_in().is_none() {
+            beats.push((before + t.here()) / 2.0);
+        }
+        quiet = !loud;
+    }
+    assert_eq!(beats.len(), 16, "{beats:?}");
+    for (i, b) in beats.iter().enumerate() {
+        assert!((b - i as f64 * 12.0).abs() < 0.3, "click {i} at {b}");
+    }
+}
+
+#[test]
+fn empty_bars_and_the_next_bar_too() {
+    let d = dir("gaps");
+    let (mut t, synth) = trainer(&d);
+    t.prefs.scan = 0;
+    t.prefs.gaps = true;
+    t.prefs.mark = true;
+    for _ in 0..3 {
+        press(&mut t, Button::R1);
+    }
+    let empty: Vec<bool> = (0..t.piece.bars.len()).map(|b| t.hidden(b)).collect();
+    assert!(!empty.contains(&true), "seen before you play");
+    press(&mut t, Button::Start);
+    t.update();
+    let gone: Vec<usize> = (0..t.piece.bars.len()).filter(|&b| t.hidden(b)).collect();
+    assert!(!gone.is_empty() && !gone.contains(&0), "{gone:?}");
+    run_out(&mut t, &synth);
+    assert!(t.marking);
+    for b in 0..t.piece.bars.len() {
+        assert!(!t.hidden(b));
+        assert_eq!(t.read[b], !gone.contains(&b), "an empty bar does not count");
+    }
+
+    let (mut t, synth) = free(&dir("next"));
+    (t.prefs.look_ahead, t.prefs.look_next) = (true, true);
+    press(&mut t, Button::Start);
+    let mut buf = vec![0.0f32; 4800 * 2];
+    while t.here() < t.piece.bars[1].start as f64 + 1.0 {
+        synth.lock().unwrap().render(&mut buf);
+        t.update();
+    }
+    let hidden: Vec<usize> = (0..t.piece.bars.len()).filter(|&b| t.hidden(b)).collect();
+    assert_eq!(hidden, [1, 2]);
+}

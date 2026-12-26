@@ -3,7 +3,7 @@
 use crate::course::{STEPS, UNITS};
 use crate::drills::Kind;
 use crate::app::{place_name, Guide, Mode, Trainer, TEMPO_RANGE, VOLUME_MAX, ZOOM_RANGE};
-use crate::music::{key_title, position_name, unlock, Choice, Meter, Strings, MAX_LEVEL};
+use crate::music::{key_title, position_name, unlock, Choice, Meter, Strings, MAX_LEVEL, Style};
 use brick_core::{theme_index, Button, THEMES};
 use satb::metronome::SoundName;
 
@@ -42,6 +42,7 @@ pub enum Row {
     Target,
     Scan,
     LookAhead,
+    Gaps,
     Mark,
     OtherPosition,
     // free practice
@@ -57,6 +58,9 @@ pub enum Row {
     Meter,
     Accidentals,
     Doubles,
+    Marks,
+    Repeats,
+    Style,
     // playback
     Guide,
     Instrument,
@@ -113,8 +117,8 @@ impl Page {
                 Row::Cold,
                 Row::Aim,
             ],
-            Page::Reading => &[Row::Tempo, Row::Suggested, Row::Target, Row::Scan, Row::LookAhead, Row::Mark, Row::OtherPosition],
-            Page::Music => &[Row::Key, Row::Mode, Row::Modulate, Row::Meter, Row::Accidentals, Row::Doubles],
+            Page::Reading => &[Row::Tempo, Row::Suggested, Row::Target, Row::Scan, Row::LookAhead, Row::Gaps, Row::Mark, Row::OtherPosition],
+            Page::Music => &[Row::Key, Row::Mode, Row::Modulate, Row::Meter, Row::Accidentals, Row::Doubles, Row::Marks, Row::Repeats, Row::Style],
             Page::Playback => {
                 &[Row::Guide, Row::Instrument, Row::OctaveUp, Row::Click, Row::CountIn, Row::Accent, Row::Subdivide, Row::ClickSound]
             }
@@ -159,6 +163,7 @@ impl Row {
             Row::Step => "Step",
             Row::Scan => "Look it over",
             Row::LookAhead => "Look ahead",
+            Row::Gaps => "Empty bars",
             Row::Mark => "Mark missed bars",
             Row::OtherPosition => "Same music in",
             Row::Progress => "Progress",
@@ -176,6 +181,9 @@ impl Row {
             Row::Meter => "Time",
             Row::Accidentals => "Accidentals",
             Row::Doubles => "Chords",
+            Row::Marks => "Dynamics",
+            Row::Repeats => "Repeats",
+            Row::Style => "Style",
             Row::Guide => "While you read",
             Row::Instrument => "Instrument",
             Row::OctaveUp => "Octave",
@@ -215,6 +223,7 @@ impl Row {
             Row::Step => "What to practise in the unit. On the score: L1 / R1",
             Row::Scan => "Time to scan a new piece before the count-in",
             Row::LookAhead => "Hides the bar you are playing, so you read ahead",
+            Row::Gaps => "Some bars stay empty: keep counting, and join in again",
             Row::Mark => "After reading. The app learns what is hard for you",
             Row::OtherPosition => "The piece on screen, moved to another position",
             Row::Page(Page::Music) => "Keys, key changes, time signature, accidentals",
@@ -237,6 +246,9 @@ impl Row {
             Row::Meter => "The time signature",
             Row::Accidentals => "Sharps, flats and naturals outside the key",
             Row::Doubles => "Two or more notes at once",
+            Row::Marks => "Loud and soft, short notes, accents and slurs",
+            Row::Repeats => "Repeat signs, two endings, D.C. al Fine",
+            Row::Style => "Study, dances, chorale, song or jazz",
             Row::Guide => "Hear the music while you read, or only the click",
             Row::Instrument => "What plays the music",
             Row::OctaveUp => "Up an octave is easier to hear on the small speaker",
@@ -376,7 +388,13 @@ impl Trainer {
                 format!("{} of {}, {}", at.step + 1, STEPS.len(), at.step().name().to_lowercase())
             }
             Row::Scan => if p.scan == 0 { "no".into() } else { format!("{} seconds", p.scan) },
-            Row::LookAhead => on_off(p.look_ahead),
+            Row::LookAhead => match (p.look_ahead, p.look_next) {
+                (false, _) => "off",
+                (true, false) => "hides the bar you play",
+                _ => "hides that and the next",
+            }
+            .into(),
+            Row::Gaps => on_off(p.gaps),
             Row::Mark => on_off(p.mark),
             Row::OtherPosition => place_name(self.piece.bars[0].position),
             Row::Page(Page::Practice) => {
@@ -442,6 +460,9 @@ impl Trainer {
             Row::Meter => r.meter.map_or(BY_LEVEL.into(), Meter::name),
             Row::Accidentals => choice(r.accidentals),
             Row::Doubles => choice(r.doubles),
+            Row::Marks => choice(r.marks),
+            Row::Repeats => choice(r.repeats),
+            Row::Style => r.style.map_or(BY_LEVEL.into(), |s| s.name().into()),
             Row::Guide => match p.guide {
                 Guide::Off => "only the click",
                 Guide::Quiet => "quiet music",
@@ -574,7 +595,10 @@ impl Trainer {
             }
             Row::Free => p.free = !p.free,
             Row::Scan => p.scan = step(&[0, 5, 10, 20, 30], p.scan, d),
-            Row::LookAhead => p.look_ahead = !p.look_ahead,
+            Row::LookAhead => {
+                (p.look_ahead, p.look_next) = step(&[(false, false), (true, false), (true, true)], (p.look_ahead, p.look_ahead && p.look_next), d);
+            }
+            Row::Gaps => p.gaps = !p.gaps,
             Row::Mark => p.mark = !p.mark,
             Row::Aim => p.aim = !p.aim,
             Row::Level => {
@@ -606,6 +630,12 @@ impl Trainer {
             }
             Row::Accidentals => r.accidentals = step(&CHOICES, r.accidentals, d),
             Row::Doubles => r.doubles = step(&CHOICES, r.doubles, d),
+            Row::Marks => r.marks = step(&CHOICES, r.marks, d),
+            Row::Repeats => r.repeats = step(&CHOICES, r.repeats, d),
+            Row::Style => {
+                let list: Vec<Option<Style>> = std::iter::once(None).chain(Style::ALL.map(Some)).collect();
+                r.style = step(&list, r.style, d);
+            }
             Row::Guide => p.guide = step(&[Guide::Off, Guide::Quiet, Guide::Full], p.guide, d),
             Row::Instrument => p.guitar = !p.guitar,
             Row::OctaveUp => p.octave_up = !p.octave_up,

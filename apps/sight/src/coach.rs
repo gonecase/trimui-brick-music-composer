@@ -586,8 +586,10 @@ fn weak_plan(progress: &Progress, tag: Tag, rng: &mut Rng) -> Plan {
 
 const COLD_DAYS: u64 = 7;
 const COLD_PIECES: usize = 10;
+/// Level when all grades of the course are done.
+const COLD_TOP: f32 = 9.0;
 
-/// Level for the test, from 1 to 8: the grade, and how much of it is done.
+/// Level for the test, from 1 to 9: the grade, and how much of it is done.
 pub fn cold_level(progress: &Progress) -> f32 {
     let Some(&last) = known(progress).last() else { return 1.0 };
     let grade = course::grade(last);
@@ -658,15 +660,15 @@ pub fn cold_due(progress: &Progress, now: u64) -> bool {
     cold_next(progress, now).is_some_and(|t| t <= now)
 }
 
-/// Result of a test, 0 to 100: how far you are in the course (level 1 to 8, so everything is
+/// Result of a test, 0 to 100: how far you are in the course (level 1 to 9, so everything is
 /// 100), times the part of the bars that was right to the power 1.5. So it goes up when you read
 /// the same level more cleanly and when you read harder music about as well: 90% right halfway
-/// through grade 4 is 48, all right halfway through grade 3 is 44. The power makes guessing at a high level worth little: half of
-/// the bars right gives only a third of the points.
+/// through grade 4 is 43, all right halfway through grade 3 is 39. The power makes guessing at a
+/// high level worth little: half of the bars right gives only a third of the points.
 pub fn cold_score(level: f32, right: u32, of: u32) -> f32 {
-    let level = if level.is_nan() { 1.0 } else { level.clamp(1.0, 8.0) };
+    let level = if level.is_nan() { 1.0 } else { level.clamp(1.0, COLD_TOP) };
     let part = right.min(of) as f32 / of.max(1) as f32;
-    100.0 * level / 8.0 * part.powf(1.5)
+    100.0 * level / COLD_TOP * part.powf(1.5)
 }
 
 /// Time and score of all tests, in the order they were made.
@@ -947,7 +949,7 @@ mod tests {
         for u in UNITS {
             let p = history(course_until(u.id, 1));
             let level = cold_level(&p);
-            assert!(level > last && level <= 8.0, "{} {level}", u.id);
+            assert!(level > last && level <= COLD_TOP, "{} {level}", u.id);
             last = level;
             let mut places = std::collections::HashSet::new();
             for _ in 0..20 {
@@ -959,7 +961,7 @@ mod tests {
             assert!(places.len() > 1 || u.id < "1.3", "{}: a mix", u.id);
         }
         compose(&cold_plan(&Progress::default(), &mut rng), &mut rng);
-        assert_eq!((last, cold_score(8.0, 16, 16)), (8.0, 100.0));
+        assert_eq!((last, cold_score(COLD_TOP, 16, 16)), (COLD_TOP, 100.0));
 
         let mut p = history(course_until("1.1", 1));
         assert!(!cold_due(&p, NOW));
@@ -972,7 +974,7 @@ mod tests {
         p.entries.push(test(6, 8));
         assert!(!cold_due(&p, NOW));
         let r = cold_results(&p);
-        assert!(r.len() == 2 && r[0].1 == 25.0 && r[1].1 < 12.0, "{r:?}");
+        assert!(r.len() == 2 && r[0].1 == cold_score(2.0, 16, 16) && r[1].1 < r[0].1 / 2.0, "{r:?}");
         assert_eq!(cold_last(&p), Some((8, 16)));
         // cleaner is better, and so is harder music read about as well
         assert!(cold_score(4.5, 90, 100) > cold_score(3.5, 100, 100));

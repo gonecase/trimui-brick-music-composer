@@ -5,6 +5,10 @@ use satb::model::{key_alter, step_to_midi};
 use satb::names::Rng;
 use serde::{Deserialize, Serialize};
 
+mod marks;
+mod voices;
+pub use marks::{Hairpin, Loud, Marks, Section, Touch};
+
 /// Ticks per quarter note: fits sixteenths (3) and triplet eighths (4).
 pub const TPQ: u32 = 12;
 pub const MAX_LEVEL: u32 = 30;
@@ -23,19 +27,21 @@ pub const UNLOCKS: &[(u32, &str)] = &[
     (6, "second position and 2/4 time"),
     (7, "dotted quarter notes"),
     (8, "all six strings, three sharps or flats, longer pieces"),
-    (9, "rests and notes outside the key"),
+    (9, "rests, dynamics and notes outside the key"),
     (10, "fifth position and 6/8 time"),
     (11, "ties and off-beat rhythms"),
     (12, "eighth rests on the beat"),
     (13, "key changes and four sharps or flats"),
     (14, "sixteenth notes, third and seventh position"),
+    (15, "repeats, with first and second endings"),
     (16, "position shifts within a piece, 16 bars"),
-    (17, "dotted eighth notes"),
+    (17, "dotted eighth notes and shifts within a phrase"),
     (18, "two notes at once and 12/8 time"),
     (19, "triplets and five sharps or flats"),
     (20, "9/8 time and first, fourth and ninth position"),
     (21, "changes to distant keys"),
     (22, "off-beat sixteenths"),
+    (23, "a second voice that moves with the melody"),
     (24, "chords, and every position up to the twelfth"),
     (25, "six sharps or flats"),
     (26, "5/4 time"),
@@ -50,6 +56,12 @@ pub fn unlock(level: u32) -> &'static str {
 pub struct Meter {
     pub beats: u32,
     pub unit: u32,
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        m(4, 4)
+    }
 }
 
 impl Meter {
@@ -109,7 +121,7 @@ pub struct Bar {
     pub position: u8,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Piece {
     pub meter: Meter,
     pub bars: Vec<Bar>,
@@ -120,6 +132,8 @@ pub struct Piece {
     pub pickup: bool,
     /// Rhythm only: everything is on one line.
     pub rhythm: bool,
+    /// Dynamics, articulation, words and repeats.
+    pub marks: Marks,
 }
 
 impl Piece {
@@ -202,6 +216,10 @@ impl Piece {
                     (x.midi, x.string, x.fret) = (midi as u8, string, fret);
                 }
             }
+            // a slur stays on one string
+            let mut slurs = std::mem::take(&mut p.marks.slurs);
+            slurs.retain(|s| p.slurs_well(s.0, s.1));
+            p.marks.slurs = slurs;
             Some(p)
         })
     }
@@ -279,6 +297,10 @@ pub struct Request {
     pub meter: Option<Meter>,
     pub accidentals: Choice,
     pub doubles: Choice,
+    /// Dynamics, articulation and words.
+    pub marks: Choice,
+    pub repeats: Choice,
+    pub style: Option<Style>,
 }
 
 /// Name of a position: "open" or a Roman numeral.
@@ -354,13 +376,40 @@ const COMPOUND: &[Cell] = &[
 /// Chords of a phrase, as scale degrees (0 = I). Open phrases end on V, closed ones on I.
 const OPENING: &[[i32; 4]] = &[[0, 3, 0, 4], [0, 5, 3, 4], [0, 5, 1, 4], [0, 0, 3, 4], [0, 3, 1, 4], [0, 4, 0, 4]];
 const CLOSING: &[[i32; 4]] = &[[0, 3, 4, 0], [3, 0, 4, 0], [5, 1, 4, 0], [0, 1, 4, 0], [5, 3, 4, 0]];
+/// More of them, from level 6: some leave the tonic at once, or stop on VI.
+const MORE_OPENING: &[[i32; 4]] =
+    &[[0, 2, 3, 4], [0, 4, 5, 4], [5, 3, 1, 4], [0, 3, 4, 5], [0, 5, 0, 4], [3, 0, 1, 4], [0, 4, 3, 4], [0, 2, 5, 4], [5, 2, 3, 4]];
+const MORE_CLOSING: &[[i32; 4]] =
+    &[[1, 4, 4, 0], [3, 1, 4, 0], [0, 5, 4, 0], [2, 5, 4, 0], [0, 4, 3, 0], [5, 4, 3, 0], [3, 3, 4, 0], [4, 5, 4, 0]];
 
 struct Phrase {
     key: i8,
     minor: bool,
-    position: u8,
-    chords: [i32; 4],
+    /// Of each bar.
+    positions: Vec<u8>,
+    /// Of each bar, for its first and second half. Four bars, or five with a second ending.
+    chords: Vec<[i32; 2]>,
     closed: bool,
+    /// The last two bars are a first and a second ending.
+    endings: bool,
+    /// An earlier phrase that comes back here.
+    like: Option<usize>,
+}
+
+impl Phrase {
+    fn chord(&self, bar: usize, tick: u32, meter: Meter) -> i32 {
+        self.chords[bar][(tick >= half(meter)) as usize]
+    }
+
+    /// Does a bar end on the tonic?
+    fn closes(&self, bar: usize) -> bool {
+        if self.endings { bar == 4 } else { bar == 3 && self.closed }
+    }
+}
+
+/// Where the second chord of a bar begins: the second strong beat.
+fn half(meter: Meter) -> u32 {
+    (meter.ticks() / meter.pulse()).div_ceil(2) * meter.pulse()
 }
 
 /// String and fret for a pitch in a position (four frets, plus a stretch to a fifth), on a
@@ -435,6 +484,53 @@ pub enum Texture {
     Bass,
     /// Chords on the first beats.
     Chords,
+}
+
+/// The kind of music.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    #[default]
+    Plain,
+    /// One arpeggio pattern over changing chords.
+    Study,
+    Minuet,
+    Waltz,
+    March,
+    /// Slow chords.
+    Chorale,
+    Lyrical,
+    /// Syncopation, seventh chords and notes that slide into the next one.
+    Jazz,
+}
+
+impl Style {
+    pub const ALL: [Style; 8] =
+        [Style::Plain, Style::Study, Style::Minuet, Style::Waltz, Style::March, Style::Chorale, Style::Lyrical, Style::Jazz];
+
+    pub fn name(self) -> &'static str {
+        ["melody", "study", "minuet", "waltz", "march", "chorale", "song", "jazz"][self as usize]
+    }
+}
+
+/// What music may have besides the notes; nothing by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Extras {
+    /// Dynamics and articulation: 0 none, 1 a few, up to 3.
+    pub marks: u32,
+    /// Slows down at the end, sometimes.
+    pub rit: bool,
+    /// How often there are repeats (0 to 1), and what kinds.
+    pub repeats: f32,
+    pub endings: bool,
+    pub da_capo: bool,
+    /// How often the position changes within a phrase (0 to 1).
+    pub shifts: f32,
+    /// The bass moves; more and more, from 1 to 3.
+    pub voices: u32,
+    /// Phrases come back, as in a song.
+    pub forms: bool,
+    pub style: Style,
 }
 
 /// What a lesson of the course asks for.
@@ -518,6 +614,7 @@ struct Writer<'a> {
     even: bool,
     req: &'a Request,
     strings: (u8, u8),
+    extras: Extras,
     rng: &'a mut Rng,
 }
 
@@ -574,7 +671,8 @@ impl Writer<'_> {
 
         let list = auto_positions(self.level);
         let mut position = self.req.position.unwrap_or_else(|| pick(self.rng, &list));
-        let mut out = Vec::new();
+        let form = self.form(count);
+        let mut out: Vec<Phrase> = Vec::new();
         for (i, &(key, minor)) in keys.iter().enumerate() {
             if i > 0 && self.positions.len() > 1 {
                 let other: Vec<u8> = self.positions.iter().copied().filter(|&p| p != position).collect();
@@ -586,10 +684,85 @@ impl Writer<'_> {
                 _ => {}
             }
             let closed = i % 2 == 1 || i + 1 == count || keys[i + 1] != (key, minor);
-            let chords = pick(self.rng, if closed { CLOSING } else { OPENING });
-            out.push(Phrase { key, minor, position, chords, closed });
+            let like = Some(form[i]).filter(|&j| j < i && keys[j] == (key, minor));
+            let mut chords = match like {
+                Some(j) => {
+                    if self.req.second.is_none() && chance(self.rng, 0.5) {
+                        position = out[j].positions[0];
+                    }
+                    let mut c = out[j].chords[..3].to_vec();
+                    if closed {
+                        c[2][1] = 4;
+                    }
+                    c.push(if closed { [0, 0] } else { [4, 4] });
+                    c
+                }
+                None => {
+                    let (few, more) = if closed { (CLOSING, MORE_CLOSING) } else { (OPENING, MORE_OPENING) };
+                    let more = if self.level >= 6 && self.extras.forms { more } else { &[] };
+                    let k = self.rng.below((few.len() + more.len()) as u64) as usize;
+                    few.iter().chain(more).nth(k).unwrap_or(&few[0]).map(|c| [c, c]).to_vec()
+                }
+            };
+            // a preparation in the first half of the bar with the dominant
+            if self.level >= 12 && self.extras.forms && closed && chords[2] == [4, 4] && chords[1][1] == 0 && chance(self.rng, 0.5) {
+                chords[2][0] = pick(self.rng, &[1, 3]);
+            }
+            out.push(Phrase { key, minor, positions: vec![position; 4], chords, closed, endings: false, like });
         }
         out
+    }
+
+    /// Which earlier phrase each phrase is like; its own number if it is new.
+    fn form(&mut self, count: usize) -> Vec<usize> {
+        let mut out: Vec<usize> = (0..count).collect();
+        if !self.extras.forms || chance(self.rng, 0.3) {
+            return out;
+        }
+        let head: &[usize] = match count {
+            0 | 1 => return out,
+            2 => &[0, 0],
+            3 => pick(self.rng, &[&[0, 1, 0], &[0, 0, 2]]),
+            // AABA, ABAC, ABAB, AABB
+            _ => pick(self.rng, &[&[0, 0, 2, 0], &[0, 1, 0, 3], &[0, 1, 0, 1], &[0, 0, 2, 2]]),
+        };
+        out[..head.len()].copy_from_slice(head);
+        if count > 5 {
+            // the beginning comes back at the end
+            out[count - 2] = 0;
+        }
+        out
+    }
+
+    /// Repeat signs: sections with their first and last phrase, and the phrase with the "Fine".
+    fn repeats(&mut self, phrases: &mut [Phrase]) -> (Vec<(usize, usize)>, Option<usize>) {
+        if !chance(self.rng, self.extras.repeats) {
+            return (Vec::new(), None);
+        }
+        let n = phrases.len();
+        let same = |a: usize, b: usize| (phrases[a].key, phrases[a].minor) == (phrases[b].key, phrases[b].minor);
+        if n >= 4 && self.extras.da_capo && same(0, 1) && chance(self.rng, 0.35) {
+            return (Vec::new(), Some(1));
+        }
+        let ways: &[&[(usize, usize)]] = match n {
+            1 => &[&[(0, 0)]],
+            2 => &[&[(0, 1)], &[(0, 0), (1, 1)], &[(0, 0)]],
+            3 => &[&[(0, 0)], &[(0, 1)], &[(1, 2)]],
+            4 => &[&[(0, 1), (2, 3)], &[(0, 1)], &[(0, 1)], &[(0, 0)]],
+            _ => &[&[(0, 1)], &[(0, 1), (2, 3)]],
+        };
+        // back to the same key only
+        let sections: Vec<_> = pick(self.rng, ways).iter().copied().filter(|&(a, b)| (a..b).all(|i| same(i, i + 1))).collect();
+        for &(_, b) in &sections {
+            let ph = &mut phrases[b];
+            if self.extras.endings && self.req.bars.is_none() && chance(self.rng, 0.6) {
+                ph.endings = true;
+                ph.chords[3] = [4, 4];
+                ph.chords.push([0, 0]);
+                ph.positions.push(ph.positions[3]);
+            }
+        }
+        (sections, None)
     }
 
     /// Note lengths that fill `room` ticks from tick `at` of the bar.
@@ -608,7 +781,8 @@ impl Writer<'_> {
                     let len: u32 = c.parts.iter().map(|p| p.unsigned_abs()).sum();
                     // two beats at once start on a strong beat, so the bar stays easy to see
                     let strong = meter.beats != 4 || at.is_multiple_of(2 * pulse);
-                    let fits = at + len <= end && (len <= pulse || (strong && (len < 3 * pulse || at == 0)));
+                    let taste = self.taste(c, at);
+                    let fits = taste > 0.0 && at + len <= end && (len <= pulse || (strong && (len < 3 * pulse || at == 0)));
                     let resting = c.parts.iter().all(|&p| p < 0);
                     let just_rested = out.last().is_some_and(|x: &(i32, bool)| x.0 < 0);
                     let age = self.rhythms.age(c);
@@ -619,7 +793,7 @@ impl Writer<'_> {
                     let new = c.level > 1 && age < 4;
                     let fresh = if !new { 1.0 } else if c.parts.iter().any(|&p| p < 0) { 1.4 } else { 2.5 };
                     let fade = if c.level <= 2 && c.parts.len() == 1 { (1.0 - self.rhythms.level() as f32 * 0.03).max(0.2) } else { 1.0 };
-                    Some((i, c.weight * fresh * fade))
+                    Some((i, c.weight * fresh * fade * taste))
                 })
                 .collect();
             let Some(i) = weighted(self.rng, &list) else {
@@ -631,6 +805,40 @@ impl Writer<'_> {
             at += parts.iter().map(|p| p.unsigned_abs()).sum::<u32>();
         }
         out
+    }
+
+    /// How much a style likes a rhythm at tick `at` of a bar.
+    fn taste(&self, c: &Cell, at: u32) -> f32 {
+        let p = c.parts;
+        let rest = p.iter().any(|&x| x < 0);
+        let short = p.iter().any(|&x| x.abs() < 6);
+        let long = p.len() == 1 && !rest;
+        // starts between beats and holds over the next one
+        let off = matches!(p, [6, 12, 6] | [-6, 6] | [6, -6] | [6, 18] | [3, 6, 3]);
+        match self.extras.style {
+            // single beats always stay possible, so a bar can be filled
+            Style::Chorale => if long { 1.0 } else if short || rest || off { 0.0 } else { 0.15 },
+            Style::Lyrical => if long { 2.0 } else if rest || short || off { 0.3 } else { 1.0 },
+            Style::March => match p {
+                [9, 3] => 4.0,
+                [12] | [18, 6] => 2.0,
+                _ if off || p.contains(&4) => 0.2,
+                _ => 1.0,
+            },
+            Style::Minuet => match p {
+                [12] | [6, 6] => 2.5,
+                _ if off || short => 0.3,
+                _ => 1.0,
+            },
+            Style::Waltz => match p {
+                [24] | [36] if at == 0 => 4.0,
+                [12] => 2.0,
+                _ if off || short => 0.3,
+                _ => 1.0,
+            },
+            Style::Jazz => if off { 4.0 } else { 1.0 },
+            Style::Plain | Style::Study => 1.0,
+        }
     }
 
     /// The last bar of a phrase ends with a long note.
@@ -649,32 +857,135 @@ impl Writer<'_> {
     }
 
     fn write(&mut self, meter: Meter, bars: u32) -> Piece {
-        let phrases = self.phrases((bars / 4) as usize);
-        let mut piece = Piece { meter, bars: Vec::new(), notes: Vec::new(), bass: Vec::new(), pickup: false, rhythm: false };
+        let mut phrases = self.phrases((bars / 4) as usize);
+        let (sections, fine) = self.repeats(&mut phrases);
+        let mut piece = Piece { meter, ..Default::default() };
+        // first bar of each phrase
+        let mut starts: Vec<usize> = Vec::new();
+        for ph in &phrases {
+            starts.push(starts.last().map_or(0, |a| a + phrases[starts.len() - 1].chords.len()));
+            debug_assert_eq!(ph.chords.len(), ph.positions.len());
+        }
+        let end = |ph: usize| starts[ph] + phrases[ph].chords.len();
+        piece.marks.sections = sections
+            .iter()
+            .map(|&(a, b)| Section { start: starts[a], end: end(b) - phrases[b].endings as usize, endings: phrases[b].endings })
+            .collect();
+        piece.marks.fine = fine.map(|f| end(f) - 1);
+        if fine.is_some() {
+            self.pickup = false; // it would come too late after the "Fine"
+        }
+        if self.extras.style != Style::Study || !self.arpeggios(&mut piece, &mut phrases) {
+            if self.extras.style == Style::Study {
+                self.extras.style = Style::Plain;
+            }
+            self.melody(&mut piece, &mut phrases, &starts);
+            self.chromatic(&mut piece);
+            match self.texture {
+                Texture::Bass => self.accompany(&mut piece, &phrases),
+                _ => self.thicken(&mut piece, &phrases),
+            }
+        }
+        piece.marks.style = self.extras.style;
+        if self.pickup {
+            self.upbeat(&mut piece, &phrases[0]);
+        }
+        if piece.pickup {
+            starts.iter_mut().for_each(|b| *b += 1);
+        }
+        self.mark(&mut piece, &phrases, &starts);
+        piece
+    }
+
+    /// A bar where the melody holds and the bass can move.
+    fn held(&mut self, meter: Meter) -> Vec<(i32, bool)> {
+        let bar = meter.ticks() as i32;
+        let a = half(meter) as i32;
+        let whole = matches!(bar, 24 | 36 | 48);
+        if whole && chance(self.rng, 0.4) { vec![(bar, false)] } else { vec![(a, false), (bar - a, false)] }
+    }
+
+    /// Move to another position within the phrase, after a long note or a rest: the hand has
+    /// time there.
+    fn shift(&mut self, ph: &mut Phrase, rhythm: &[Vec<(i32, bool)>]) {
+        let ways: Vec<usize> = (1..=3 - ph.endings as usize)
+            .filter(|&k| rhythm[k - 1].last().is_some_and(|x| x.0 < 0 || x.0 >= TPQ as i32))
+            .collect();
+        let list = if self.positions.is_empty() { auto_positions(self.level) } else { self.positions.to_vec() };
+        let from = ph.positions[0];
+        let near: Vec<u8> = list.into_iter().filter(|&p| (1..=5).contains(&p.abs_diff(from))).collect();
+        if !ways.is_empty() && !near.is_empty() {
+            let k = pick(self.rng, &ways);
+            ph.positions[k..].fill(pick(self.rng, &near));
+        }
+    }
+
+    fn melody(&mut self, piece: &mut Piece, phrases: &mut [Phrase], starts: &[usize]) {
+        let meter = piece.meter;
         let mut theme: Vec<(i32, bool)> = Vec::new();
+        let mut rhythms: Vec<Vec<Vec<(i32, bool)>>> = Vec::new();
         let mut last: Option<Pitch> = None;
         let mut before: i32 = 0; // interval that led to `last`
-        for (pi, ph) in phrases.iter().enumerate() {
-            let final_phrase = pi + 1 == phrases.len();
+        let count = phrases.len();
+        for (pi, ph) in phrases.iter_mut().enumerate() {
+            let final_phrase = pi + 1 == count;
             // two different bars and an ending; the first bar comes back
-            let a = if pi > 0 && chance(self.rng, 0.6) { theme.clone() } else { self.fill(meter, 0, meter.ticks()) };
-            if pi == 0 {
-                theme = a.clone();
+            let mut rhythm: Vec<Vec<(i32, bool)>>;
+            // bars that sound like an earlier one
+            let mut echo: Vec<Option<usize>> = vec![None; ph.chords.len()];
+            if let Some(j) = ph.like {
+                rhythm = rhythms[j][..3].to_vec();
+                for (k, e) in echo.iter_mut().enumerate().take(3) {
+                    *e = Some(starts[j] + k);
+                }
+                // with a small change now and then
+                if chance(self.rng, 0.4) {
+                    let k = pick(self.rng, &[1, 2]);
+                    rhythm[k] = self.fill(meter, 0, meter.ticks());
+                    echo[k] = None;
+                }
+            } else {
+                let again = if self.extras.forms { 0.35 } else { 0.6 };
+                let a = if pi > 0 && chance(self.rng, again) { theme.clone() } else { self.fill(meter, 0, meter.ticks()) };
+                let mut b = self.fill(meter, 0, meter.ticks());
+                let c = if chance(self.rng, 0.55) { a.clone() } else { self.fill(meter, 0, meter.ticks()) };
+                if self.extras.voices > 0 && self.texture == Texture::Bass && chance(self.rng, 0.6) {
+                    b = self.held(meter);
+                }
+                rhythm = vec![a, b, c];
             }
-            let b = self.fill(meter, 0, meter.ticks());
-            let c = if chance(self.rng, 0.55) { a.clone() } else { self.fill(meter, 0, meter.ticks()) };
-            let rhythm = [a, b, c, self.ending(meter, final_phrase)];
+            if pi == 0 {
+                theme = rhythm[0].clone();
+            }
+            let endings = ph.endings;
+            let first = self.ending(meter, final_phrase && !endings);
+            rhythm.push(first);
+            if endings {
+                let second = self.ending(meter, final_phrase);
+                rhythm.push(second);
+            }
+            if chance(self.rng, self.extras.shifts) {
+                self.shift(ph, &rhythm);
+            }
+            let ph = &*ph;
             let phrase_bar = piece.bars.len();
-
-            // the steps that can be played here
-            let pool: Vec<i32> =
-                (-14..=22).filter(|&s| self.pitch(s, key_alter(s, ph.key), ph.position, 6).is_some()).collect();
-            let (low, high) = (pool[0] as f32, pool[pool.len() - 1] as f32);
             let up = chance(self.rng, 0.7);
+            let mut turn = (last, before);
             for (bi, rh) in rhythm.iter().enumerate() {
-                let chord = ph.chords[bi];
+                let position = ph.positions[bi];
                 let start = piece.bars.len() as u32 * meter.ticks();
-                piece.bars.push(Bar { start, key: ph.key, minor: ph.minor, position: ph.position });
+                piece.bars.push(Bar { start, key: ph.key, minor: ph.minor, position });
+                // the second ending follows the bar before the first one
+                if bi == 3 {
+                    turn = (last, before);
+                } else if bi == 4 {
+                    (last, before) = turn;
+                }
+                let moved = bi > 0 && position != ph.positions[bi - 1];
+                // the steps that can be played here
+                let pool: Vec<i32> =
+                    (-14..=22).filter(|&s| self.pitch(s, key_alter(s, ph.key), position, 6).is_some()).collect();
+                let (low, high) = (pool[0] as f32, pool[pool.len() - 1] as f32);
                 // the same rhythm as an earlier bar invites the same shape
                 let alike = (0..bi).rev().find(|&k| rhythm[k] == *rh).map(|k| phrase_bar + k);
                 let up_or_down = |rng: &mut Rng| if chance(rng, 0.5) { 1 } else { -1 };
@@ -685,6 +996,7 @@ impl Writer<'_> {
                     (_, 85..=89) => Pattern::Pairs,
                     _ => Pattern::Free,
                 };
+                let leaps = if self.extras.style == Style::Lyrical { self.level.min(9) } else { self.level };
                 let mut at = 0;
                 for (ni, &(len, triplet)) in rh.iter().enumerate() {
                     let ticks = len.unsigned_abs();
@@ -696,8 +1008,10 @@ impl Writer<'_> {
                         piece.notes.push(note);
                         continue;
                     }
+                    let chord = ph.chord(bi, at - ticks, meter);
                     // a tie over the barline, within a phrase
-                    if ni == 0 && bi > 0 && !(end && bi == 3) && !triplet && self.ties && chance(self.rng, 0.15) {
+                    let straight = !moved && (bi < 3 || !ph.endings);
+                    if ni == 0 && bi > 0 && straight && !(end && bi == 3) && !triplet && self.ties && chance(self.rng, 0.15) {
                         if let (Some(prev), Some(p)) = (piece.notes.last(), last) {
                             let held = self.alter(p.step, ph, chord) == p.alter;
                             if prev.pitches.len() == 1 && !prev.triplet && held {
@@ -710,18 +1024,22 @@ impl Writer<'_> {
                     }
                     let place_in_bar = at - ticks;
                     let on_beat = place_in_bar.is_multiple_of(meter.pulse());
-                    let phrase_end = end && bi == 3;
-                    let progress = (bi as f32 + place_in_bar as f32 / meter.ticks() as f32) / 4.0;
+                    let phrase_end = end && bi >= 3;
+                    let progress = (bi.min(3) as f32 + place_in_bar as f32 / meter.ticks() as f32) / 4.0;
                     let arch = (progress * std::f32::consts::PI).sin();
                     let middle = (low + high) / 2.0;
                     let reach = (high - low) * 0.28;
                     let target = middle + if up { reach } else { -reach } * (arch * 1.6 - 0.6);
-                    let tone = |step: i32| matches!((step - tonic(ph.key, ph.minor) - chord).rem_euclid(7), 0 | 2 | 4);
+                    let seventh = self.extras.style == Style::Jazz && !phrase_end;
+                    let chordal = move |degree: i32| matches!(degree, 0 | 2 | 4) || (seventh && degree == 6);
+                    let tone = |step: i32| chordal((step - tonic(ph.key, ph.minor) - chord).rem_euclid(7));
                     let follow = |l: i32, dir: i32, only_chord: bool| {
                         let next = |d: i32| (1..=4).map(|k| l + k * d).find(|&s| (!only_chord || tone(s)) && pool.contains(&s));
                         next(dir).map(|s| (s, dir)).or_else(|| next(-dir).map(|s| (s, -dir)))
                     };
-                    let wish: Option<i32> = match (pattern, last) {
+                    let known = echo.get(bi).copied().flatten().and_then(|k| piece.in_bar(k).get(ni)?.pitches.first().copied());
+                    let known = known.and_then(|p| [0, 7, -7].map(|d| p.step + d).into_iter().find(|s| pool.contains(s)));
+                    let wish: Option<i32> = if known.is_some() { known } else { match (pattern, last) {
                         (Pattern::Run(d), Some(l)) if ni > 0 => follow(l.step, d, false).map(|(s, d)| {
                             pattern = Pattern::Run(d);
                             s
@@ -733,19 +1051,19 @@ impl Writer<'_> {
                         (Pattern::Sequence(k, by), _) => piece.in_bar(k).get(ni).and_then(|n| n.pitches.first()).map(|p| p.step + by),
                         (Pattern::Pairs, Some(l)) if ni % 2 == 1 => Some(l.step),
                         _ => None,
-                    };
+                    } };
                     let list: Vec<(Pitch, f32)> = pool
                         .iter()
                         .filter_map(|&step| {
-                            let p = self.pitch(step, self.alter(step, ph, chord), ph.position, 6)?;
+                            let p = self.pitch(step, self.alter(step, ph, chord), position, 6)?;
                             let degree = (step - tonic(ph.key, ph.minor) - chord).rem_euclid(7);
-                            let in_chord = matches!(degree, 0 | 2 | 4);
+                            let in_chord = chordal(degree);
                             let far = (step as f32 - target) / ((high - low) * 0.33).max(2.0);
                             let mut w = (-0.5 * far * far).exp() + 0.02;
                             if let Some(l) = last {
                                 let d = step - l.step;
                                 // any distance as a last resort (a new position can be far away)
-                                w *= interval_weight(d, self.level) + 0.0001 / (1.0 + d.abs() as f32);
+                                w *= interval_weight(d, leaps) + 0.0001 / (1.0 + d.abs() as f32);
                                 let semis = (p.midi as i32 - l.midi as i32).abs();
                                 if (d.abs() == 1 && semis == 3) || (semis == 6 && self.level < 22) {
                                     w *= 0.03;
@@ -768,11 +1086,11 @@ impl Writer<'_> {
                                 _ => 1.0,
                             };
                             if wish == Some(step) {
-                                w = w.max(0.01) * 60.0;
+                                w = w.max(0.01) * if known.is_some() { 5000.0 } else { 60.0 };
                             }
                             if phrase_end {
                                 // rest on the chord; a closing phrase on its root
-                                w *= if ph.closed { (degree == 0) as u8 as f32 } else { in_chord as u8 as f32 };
+                                w *= if ph.closes(bi) { (degree == 0) as u8 as f32 } else { in_chord as u8 as f32 };
                                 w += 1e-9 * (degree == 0) as u8 as f32;
                             }
                             Some((p, w))
@@ -788,54 +1106,10 @@ impl Writer<'_> {
                     piece.notes.push(note);
                 }
             }
+            rhythms.push(rhythm);
             // the next phrase may be far away: do not count that as a leap
             before = 0;
         }
-        self.chromatic(&mut piece);
-        match self.texture {
-            Texture::Bass => self.accompany(&mut piece, &phrases),
-            _ => self.thicken(&mut piece, &phrases),
-        }
-        if self.pickup {
-            self.upbeat(&mut piece, &phrases[0]);
-        }
-        piece
-    }
-
-    /// Long bass notes, mostly the root of the chord, on the three low strings. The melody is
-    /// on the others, so both can sound together.
-    fn accompany(&mut self, piece: &mut Piece, phrases: &[Phrase]) {
-        let bar = piece.meter.ticks();
-        let strings = std::mem::replace(&mut self.strings, (0, 2));
-        let mut last: Option<i32> = None;
-        for b in 0..piece.bars.len() {
-            let ph = &phrases[b / 4];
-            let chord = ph.chords[b % 4];
-            let end = b + 1 == piece.bars.len();
-            let halves = bar == 48 && b % 4 != 3 && self.rhythms.level() >= 9 && chance(self.rng, 0.4);
-            let parts = if halves { 2 } else { 1 };
-            for k in 0..parts {
-                let (start, ticks) = (piece.bars[b].start + k * bar / parts, bar / parts);
-                let lowest = piece.in_bar(b).iter().flat_map(|n| &n.pitches).map(|p| p.step).min().unwrap_or(i32::MAX);
-                let list: Vec<(Pitch, f32)> = (-14..=lowest.min(22).saturating_sub(2))
-                    .filter_map(|step| {
-                        let p = self.pitch(step, self.alter(step, ph, chord), ph.position, 6)?;
-                        let w = match (step - tonic(ph.key, ph.minor) - chord).rem_euclid(7) {
-                            0 if k == 0 => 6.0,
-                            0 => 1.0,
-                            4 if !end => if k == 0 { 0.3 } else { 5.0 },
-                            2 if !end => 0.8,
-                            _ => return None,
-                        };
-                        Some((p, w / (1.0 + last.map_or(0, |l| (step - l).abs()) as f32)))
-                    })
-                    .collect();
-                let p = weighted(self.rng, &list);
-                last = p.map(|p| p.step).or(last);
-                piece.bass.push(Note { start, ticks, pitches: p.into_iter().collect(), tied: false, triplet: false });
-            }
-        }
-        self.strings = strings;
     }
 
     /// One or two notes before the first bar that lead to it.
@@ -851,7 +1125,7 @@ impl Writer<'_> {
         ways.extend(fifth.map(|s| vec![s; n as usize]));
         let found: Vec<Vec<Pitch>> = ways
             .iter()
-            .filter_map(|w| w.iter().map(|&s| self.pitch(s, self.alter(s, ph, 4), ph.position, 6)).collect())
+            .filter_map(|w| w.iter().map(|&s| self.pitch(s, self.alter(s, ph, 4), ph.positions[0], 6)).collect())
             .collect();
         if found.is_empty() {
             return;
@@ -874,13 +1148,14 @@ impl Writer<'_> {
             piece.bass.insert(0, rest(bar));
         }
         piece.pickup = true;
+        piece.marks.shift(1);
     }
 
     /// Every note of the key in one position: up, down, and back to the tonic.
     fn scale(&mut self, meter: Meter) -> Piece {
         let ph = self.phrases(1).remove(0);
         // minor scales have the raised seventh that the music uses
-        let pool: Vec<Pitch> = (-14..=22).filter_map(|s| self.pitch(s, self.alter(s, &ph, 4), ph.position, 6)).collect();
+        let pool: Vec<Pitch> = (-14..=22).filter_map(|s| self.pitch(s, self.alter(s, &ph, 4), ph.positions[0], 6)).collect();
         let is_tonic = |p: &Pitch| (p.step - tonic(ph.key, ph.minor)).rem_euclid(7) == 0;
         let first = pool.iter().position(is_tonic).unwrap_or(0);
         let mut order: Vec<Pitch> = pool[first..].to_vec();
@@ -889,7 +1164,7 @@ impl Writer<'_> {
         order.dedup();
         let bar = meter.ticks();
         let count = (order.len() as u32 * TPQ).div_ceil(bar);
-        let bars = (0..count).map(|b| Bar { start: b * bar, key: ph.key, minor: ph.minor, position: ph.position }).collect();
+        let bars = (0..count).map(|b| Bar { start: b * bar, key: ph.key, minor: ph.minor, position: ph.positions[0] }).collect();
         let last = order.len() - 1;
         let notes = order
             .into_iter()
@@ -899,14 +1174,14 @@ impl Writer<'_> {
                 Note { start, ticks: if i == last { count * bar - start } else { TPQ }, pitches: vec![p], tied: false, triplet: false }
             })
             .collect();
-        Piece { meter, bars, notes, bass: Vec::new(), pickup: false, rhythm: false }
+        Piece { meter, bars, notes, ..Default::default() }
     }
 
     /// A rhythm on one open string.
     fn rhythm(&mut self, meter: Meter, bars: u32) -> Piece {
         // B on the staff is the middle line; the sound is the open third string
         let tap = Pitch { step: -1, alter: 0, midi: OPEN[3], string: 3, fret: 0 };
-        let mut piece = Piece { meter, bars: Vec::new(), notes: Vec::new(), bass: Vec::new(), pickup: false, rhythm: true };
+        let mut piece = Piece { meter, rhythm: true, ..Default::default() };
         let mut theme = Vec::new();
         for b in 0..bars {
             let start = b * meter.ticks();
@@ -936,7 +1211,7 @@ impl Writer<'_> {
         if !self.chromatic {
             return;
         }
-        let p = 0.08 + self.level as f32 * 0.005;
+        let p = if self.extras.style == Style::Jazz { 0.45 } else { 0.08 + self.level as f32 * 0.005 };
         for i in 1..piece.notes.len().saturating_sub(1) {
             let (n, next) = (&piece.notes[i], &piece.notes[i + 1]);
             let free = |n: &Note| n.pitches.len() == 1 && !n.tied;
@@ -973,7 +1248,9 @@ impl Writer<'_> {
             Texture::Doubles if lesson => 0.85,
             _ => (self.level as f32 * 0.012).clamp(0.15, 0.4),
         };
+        let chorale = self.extras.style == Style::Chorale;
         let chords = self.texture == Texture::Chords;
+        let whose = whose(phrases);
         for i in 0..piece.notes.len() {
             let next_tied = piece.notes.get(i + 1).is_some_and(|n| n.tied);
             let n = &piece.notes[i];
@@ -981,24 +1258,25 @@ impl Writer<'_> {
                 continue;
             }
             let bar = piece.bar_at(n.start);
-            let ph = &phrases[bar / 4];
-            let chord = ph.chords[bar % 4];
+            let (ph, bi) = (&phrases[whose[bar].0], whose[bar].1);
+            let position = piece.bars[bar].position;
+            let chord = ph.chord(bi, n.start - piece.bars[bar].start, piece.meter);
             let top = n.pitches[0];
-            let ends = bar % 4 == 3 && n.start + n.ticks == piece.bars[bar].start + piece.meter.ticks();
+            let ends = bi >= 3 && n.start + n.ticks == piece.bars[bar].start + piece.meter.ticks();
             let tone = |step: i32| matches!((step - tonic(ph.key, ph.minor) - chord).rem_euclid(7), 0 | 2 | 4);
             let first = n.start == piece.bars[bar].start;
-            let want = if chords && (ends || (lesson && first)) { 3 } else if chance(self.rng, p) { 1 } else { continue };
+            let want = if chorale { 2 } else if chords && (ends || (lesson && first)) { 3 } else if chance(self.rng, p) { 1 } else { continue };
             let mut notes = vec![top];
             for d in 2..=10 {
                 let low = *notes.last().unwrap();
                 let step = top.step - d;
-                let good = if want > 1 { tone(step) && tone(top.step) } else { d == 2 || d == 5 };
+                let good = if want > 1 && (tone(top.step) || !chorale) { tone(step) && tone(top.step) } else { d == 2 || d == 5 };
                 if notes.len() > want || !good || low.step - step < 2 {
                     continue;
                 }
-                if let Some(x) = self.pitch(step, self.alter(step, ph, chord), ph.position, low.string) {
+                if let Some(x) = self.pitch(step, self.alter(step, ph, chord), position, low.string) {
                     // tritones and augmented intervals sound wrong as a pair
-                    if want > 1 || matches!(top.midi - x.midi, 3 | 4 | 8 | 9) {
+                    if (want > 1 && tone(top.step)) || matches!(top.midi - x.midi, 3 | 4 | 8 | 9) {
                         notes.push(x);
                     }
                 }
@@ -1006,6 +1284,11 @@ impl Writer<'_> {
             piece.notes[i].pitches = notes;
         }
     }
+}
+
+/// Phrase, and bar in the phrase, of each bar.
+fn whose(phrases: &[Phrase]) -> Vec<(usize, usize)> {
+    phrases.iter().enumerate().flat_map(|(i, ph)| (0..ph.chords.len()).map(move |k| (i, k))).collect()
 }
 
 /// Write a piece for a level.
@@ -1030,15 +1313,42 @@ pub fn generate(level: u32, req: &Request, rng: &mut Rng) -> Piece {
         Strings::Auto => (0, 5),
     };
     let wants = |c: Choice, from: u32| if c == Choice::Auto { level >= from } else { c == Choice::On };
-    let texture = if !wants(req.doubles, 18) {
+    let mut texture = if !wants(req.doubles, 18) {
         Texture::Single
-    } else if level >= 22 && strings == (0, 5) && has_bass(meter) && chance(rng, 0.3) {
+    } else if level >= 20 && strings == (0, 5) && has_bass(meter) && chance(rng, 0.35) {
         strings = (3, 5);
         Texture::Bass
     } else if level >= 24 {
         Texture::Chords
     } else {
         Texture::Doubles
+    };
+    let style = req.style.unwrap_or_else(|| choose_style(level, meter, texture, false, rng));
+    match style {
+        Style::Study if texture != Texture::Bass => texture = Texture::Single,
+        Style::Chorale => {
+            // chords on all strings, also instead of a second voice
+            if texture == Texture::Bass {
+                strings = (0, 5);
+            }
+            texture = Texture::Chords;
+        }
+        _ => {}
+    }
+    let extras = Extras {
+        marks: if wants(req.marks, 9) { [(20, 3), (14, 2)].iter().find(|x| level >= x.0).map_or(1, |x| x.1) } else { 0 },
+        rit: level >= 14 && wants(req.marks, 9),
+        repeats: match req.repeats {
+            Choice::On => 1.0,
+            Choice::Auto if level >= 15 => 0.25,
+            _ => 0.0,
+        },
+        endings: true,
+        da_capo: level >= 20,
+        shifts: if level >= 17 && req.position.is_none() { 0.5 } else { 0.0 },
+        voices: [(28, 3), (25, 2), (23, 1)].iter().find(|x| level >= x.0).map_or(0, |x| x.1),
+        forms: level >= 3,
+        style,
     };
     let mut w = Writer {
         level,
@@ -1052,6 +1362,7 @@ pub fn generate(level: u32, req: &Request, rng: &mut Rng) -> Piece {
         even: false,
         req,
         strings,
+        extras,
         rng,
     };
     w.write(meter, (bars / 4).max(1) * 4)
@@ -1062,8 +1373,45 @@ fn has_bass(meter: Meter) -> bool {
     matches!(meter.ticks(), 24 | 36 | 48)
 }
 
+/// A style that suits a level, a meter and the number of voices. In a lesson on several notes
+/// at once (`strict`) it has to keep them.
+pub fn choose_style(level: u32, meter: Meter, texture: Texture, strict: bool, rng: &mut Rng) -> Style {
+    let bass = texture == Texture::Bass;
+    let three = meter == m(3, 4);
+    let list = [
+        (Style::Plain, 0, true, 3.0),
+        (Style::Minuet, 6, three, 2.0),
+        (Style::Waltz, 6, three, 1.5),
+        (Style::March, 6, matches!(meter.ticks(), 24 | 48) && !meter.compound(), 1.0),
+        (Style::Lyrical, 7, true, 1.5),
+        (Style::Study, 8, bass || texture == Texture::Single || !strict, 1.5),
+        (Style::Chorale, 20, texture == Texture::Chords, 2.0),
+        (Style::Jazz, 22, !meter.compound(), 1.8),
+    ];
+    let list: Vec<(Style, f32)> = list.iter().filter(|x| level >= x.1 && x.2).map(|x| (x.0, x.3)).collect();
+    weighted(rng, &list).unwrap_or_default()
+}
+
 /// Write the music for a step of a lesson.
 pub fn compose(plan: &Plan, rng: &mut Rng) -> Piece {
+    compose_with(plan, Extras::default(), rng)
+}
+
+/// The same with dynamics, repeats, styles and so on.
+pub fn compose_with(plan: &Plan, extras: Extras, rng: &mut Rng) -> Piece {
+    // a melody that stays very low has no room for notes below it: try another one
+    let good = |p: &Piece| plan.step != Step::Together || p.all().any(|n| n.pitches.len() > 1) || !p.bass.is_empty();
+    let mut p = compose_once(plan, extras, rng);
+    for _ in 0..5 {
+        if good(&p) {
+            break;
+        }
+        p = compose_once(plan, extras, rng);
+    }
+    p
+}
+
+fn compose_once(plan: &Plan, extras: Extras, rng: &mut Rng) -> Piece {
     let bass = plan.texture == Texture::Bass && has_bass(plan.meter);
     let req = Request {
         position: Some(if plan.positions.len() > 1 { pick(rng, &plan.positions) } else { plan.positions[0] }),
@@ -1087,6 +1435,7 @@ pub fn compose(plan: &Plan, rng: &mut Rng) -> Piece {
         even: plan.step == Step::Pitches,
         req: &req,
         strings: if bass { (3, 5) } else { plan.strings },
+        extras,
         rng,
     };
     let bars = (plan.bars / 4).max(1) * 4;
@@ -1136,16 +1485,164 @@ pub(crate) mod tests {
                 }
             }
         }
+        check_voices(p, what);
+        check_marks(p, what);
         // ends on the tonic
         let (last, bar) = (p.notes.last().unwrap(), p.bars.last().unwrap());
         assert_eq!(last.pitches[0].step.rem_euclid(7), tonic(bar.key, bar.minor), "{what}: ending");
+    }
+
+    fn sounding(notes: &[Note], tick: u32) -> Option<&Note> {
+        notes.iter().find(|n| n.start <= tick && tick < n.start + n.ticks).filter(|n| !n.pitches.is_empty())
+    }
+
+    /// The bass has no gaps, is in reach, and moves well with the melody.
+    fn check_voices(p: &Piece, what: &str) {
+        let mut t = 0;
+        let mut struck: Vec<u32> = Vec::new();
+        for (i, n) in p.bass.iter().enumerate() {
+            assert_eq!(n.start, t, "{what}: no gaps in the bass");
+            assert!((p.pickup && i == 0) || [6, 12, 18, 24, 36, 48].contains(&n.ticks), "{what}: bass {}", n.ticks);
+            t += n.ticks;
+            assert_eq!(p.bar_at(n.start), p.bar_at(t - 1), "{what}: the bass stays in its bar");
+            let pos = p.bars[p.bar_at(n.start)].position;
+            for x in &n.pitches {
+                assert!((pos..=pos + 4).contains(&x.fret), "{what}: bass fret {}", x.fret);
+                struck.push(n.start);
+            }
+        }
+        for t in struck {
+            let low = &sounding(&p.bass, t).unwrap().pitches[0];
+            let Some(high) = sounding(&p.notes, t) else { continue };
+            let at = t % p.meter.ticks();
+            if at == 0 || at == half(p.meter) {
+                assert!(voices::consonant(low, &high.pitches[0]), "{what}: {low:?} {high:?}");
+            }
+            if high.start == t && t > 0 {
+                if let (Some(a), Some(b)) = (sounding(&p.bass, t - 1), sounding(&p.notes, t - 1)) {
+                    assert!(!voices::parallel((&a.pitches[0], &b.pitches[0]), (low, &high.pitches[0])), "{what}: parallel at {t}");
+                }
+            }
+        }
+    }
+
+    /// Marks stand at notes, and repeats can be played.
+    fn check_marks(p: &Piece, what: &str) {
+        let k = &p.marks;
+        let any = |t: u32| p.all().any(|n| n.start == t && !n.pitches.is_empty() && !n.tied);
+        let note = |t: u32| p.notes.iter().find(|n| n.start == t).filter(|n| !n.pitches.is_empty() && !n.tied);
+        for t in k.dynamics.iter().map(|d| d.0).chain(k.hairpins.iter().flat_map(|h| [h.from, h.to])).chain(k.slurs.iter().flat_map(|s| [s.0, s.1])) {
+            assert!(any(t), "{what}: a mark without a note at {t}");
+        }
+        assert!(k.dynamics.windows(2).all(|w| w[0].0 < w[1].0), "{what}: {:?}", k.dynamics);
+        assert!(k.dynamics.is_empty() || Some(k.dynamics[0].0) == p.all().filter(|n| !n.pitches.is_empty()).map(|n| n.start).min(), "{what}: starts with a dynamic");
+        for h in &k.hairpins {
+            assert!(h.from < h.to && h.start != h.end, "{what}: {h:?}");
+        }
+        assert!(k.hairpins.windows(2).all(|w| w[0].to <= w[1].from), "{what}");
+        for &(t, touch) in &k.touches {
+            let n = note(t).unwrap_or_else(|| panic!("{what}: touch"));
+            assert!((n.ticks <= 24 || touch == Touch::Accent) && !k.slurs.iter().any(|s| (s.0..=s.1).contains(&t)), "{what}");
+        }
+        for &(a, b) in &k.slurs {
+            assert!(a < b && p.bar_at(a) == p.bar_at(b) && p.slurs_well(a, b), "{what}: slur");
+        }
+        let order = p.order();
+        assert!((0..p.bars.len()).all(|b| order.contains(&b)), "{what}: every bar is played");
+        let mut at = 0;
+        for s in &k.sections {
+            assert!(at <= s.start && s.start < s.end && s.end + s.endings as usize <= p.bars.len(), "{what}: {s:?}");
+            at = s.end;
+        }
+        // nothing is held into a bar that can come after another one
+        for w in order.windows(2).filter(|w| w[1] != w[0] + 1) {
+            assert!(!p.in_bar(w[1])[0].tied, "{what}: tied over a jump");
+        }
+        for b in 0..p.bars.len() {
+            assert_eq!(p.written(p.first_played(b) as f64 + 1.0), p.bars[b].start as f64 + 1.0, "{what}");
+        }
+        if let Some(f) = k.fine {
+            let last = p.in_bar(f).last().unwrap();
+            assert_eq!(last.pitches[0].step.rem_euclid(7), tonic(p.bars[f].key, p.bars[f].minor), "{what}: Fine");
+        }
+        // the hand has time for a shift within a phrase
+        for b in 1..p.bars.len() {
+            assert!(p.bars[b].position == p.bars[b - 1].position || !p.in_bar(b)[0].tied, "{what}");
+        }
+    }
+
+    /// Every style, form and extra, in all meters, keys and positions.
+    #[test]
+    fn extras_write_correct_music() {
+        let mut rng = Rng::new(11);
+        let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut silent = 0;
+        let mut bars = 0;
+        for i in 0..6000 {
+            let texture = [Texture::Single, Texture::Doubles, Texture::Bass, Texture::Chords][i % 4];
+            let meter = pick(&mut rng, &Meter::ALL);
+            let grade = if meter.compound() { rng.below(5) as u32 + 3 } else { rng.below(7) as u32 + 1 };
+            let positions = pick(&mut rng, &[&[0u8][..], &[5], &[2, 5, 7], &[0, 2, 4, 5, 7, 9, 12]]).to_vec();
+            let plan = Plan {
+                step: Step::Together,
+                key: rng.below(13) as i8 - 6,
+                minor: chance(&mut rng, 0.4),
+                positions,
+                strings: if chance(&mut rng, 0.2) { (3, 5) } else { (0, 5) },
+                meter,
+                bars: pick(&mut rng, &[4, 8, 12, 16, 24]),
+                rhythm: grade,
+                leaps: grade * 4,
+                chromatic: grade > 3,
+                modulate: chance(&mut rng, 0.2),
+                pickup: chance(&mut rng, 0.3),
+                texture,
+            };
+            let style = Style::ALL[i / 4 % 8];
+            let extras = Extras {
+                marks: rng.below(4) as u32,
+                rit: true,
+                repeats: 0.5,
+                endings: chance(&mut rng, 0.5),
+                da_capo: chance(&mut rng, 0.5),
+                shifts: pick(&mut rng, &[0.0, 0.7]),
+                voices: rng.below(4) as u32,
+                forms: chance(&mut rng, 0.7),
+                style,
+            };
+            let p = compose_with(&plan, extras, &mut rng);
+            check(&p, &format!("{i} {plan:?} {extras:?}"));
+            let mut count = |k: &str, yes: bool| *seen.entry(k.into()).or_default() += yes as usize;
+            count(p.marks.style.name(), true);
+            count("fine", p.marks.fine.is_some());
+            count("sections", !p.marks.sections.is_empty());
+            count("endings", p.marks.sections.iter().any(|s| s.endings));
+            count("rit", p.marks.rit.is_some());
+            count("slurs", !p.marks.slurs.is_empty());
+            count("staccato", p.marks.touches.iter().any(|t| t.1 == Touch::Staccato));
+            count("tenuto", p.marks.touches.iter().any(|t| t.1 == Touch::Tenuto));
+            count("accent", p.marks.touches.iter().any(|t| t.1 == Touch::Accent));
+            count("hairpins", !p.marks.hairpins.is_empty());
+            let first = if p.pickup { 1 } else { 0 };
+            count("shift in a phrase", first == 0 && p.marks.sections.is_empty() && (1..p.bars.len()).any(|b| b % 4 > 0 && p.bars[b].position != p.bars[b - 1].position));
+            count("moving bass", (0..p.bars.len()).any(|b| p.bass_in_bar(b).len() > 2));
+            if !p.bass.is_empty() && p.marks.style != Style::Waltz {
+                bars += p.bars.len() - first;
+                silent += (first..p.bars.len()).filter(|&b| p.bass_in_bar(b)[0].pitches.is_empty()).count();
+                assert!(!p.bass.last().unwrap().pitches.is_empty(), "{i}: the last bass note");
+            }
+        }
+        println!("{seen:?}, {silent} of {bars} bars start without a bass");
+        assert_eq!(seen.len(), 19);
+        assert!(seen.values().all(|&n| n > 60), "{seen:?}");
+        assert!(silent * 20 < bars, "{silent} of {bars}");
     }
 
     #[test]
     fn every_level_writes_correct_music() {
         let mut rng = Rng::new(7);
         for level in 1..=MAX_LEVEL {
-            for _ in 0..60 {
+            for _ in 0..150 {
                 check(&generate(level, &Request::default(), &mut rng), &format!("level {level}"));
             }
         }
@@ -1201,7 +1698,7 @@ pub(crate) mod tests {
         let n = |i, pitches| Note { start: i * 12, ticks: 12, pitches, tied: false, triplet: false };
         let bar = |i: u32| Bar { start: i * 48, key: 1, minor: false, position: 0 };
         let steps = [(3, 1), (3, 0), (3, 0), (3, 1), (3, 1)]; // F# F F F# | F#
-        let piece = Piece { meter: m(4, 4), bars: vec![bar(0), bar(1)], notes: steps.iter().enumerate().map(|(i, &(s, a))| n(i as u32, p(s, a))).collect(), bass: vec![], pickup: false, rhythm: false };
+        let piece = Piece { meter: m(4, 4), bars: vec![bar(0), bar(1)], notes: steps.iter().enumerate().map(|(i, &(s, a))| n(i as u32, p(s, a))).collect(), ..Default::default() };
         let signs: Vec<_> = piece.accidentals().0.into_iter().map(|s| s[0]).collect();
         assert_eq!(signs, [None, Some(0), None, Some(1), None]);
     }

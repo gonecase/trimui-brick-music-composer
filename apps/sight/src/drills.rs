@@ -815,7 +815,7 @@ impl Drill {
 fn one_note((position, key, minor): (u8, i8, bool), pitch: Pitch) -> Piece {
     let meter = Meter { beats: 4, unit: 4 };
     let note = Note { start: 0, ticks: meter.ticks(), pitches: vec![pitch], tied: false, triplet: false };
-    Piece { meter, bars: vec![Bar { start: 0, key, minor, position }], notes: vec![note], bass: Vec::new(), pickup: false, rhythm: false }
+    Piece { meter, bars: vec![Bar { start: 0, key, minor, position }], notes: vec![note], bass: Vec::new(), pickup: false, rhythm: false, ..Default::default() }
 }
 
 /// Some bars of a piece as a piece of their own. A note held into the first bar is played there.
@@ -831,7 +831,7 @@ pub fn cut(p: &Piece, first: usize, count: usize) -> Piece {
         out
     };
     let bars = p.bars[first..].iter().take(count).map(|b| Bar { start: b.start - from, ..*b }).collect();
-    Piece { meter: p.meter, bars, notes: voice(&p.notes), bass: voice(&p.bass), pickup: p.pickup && first == 0, rhythm: p.rhythm }
+    Piece { meter: p.meter, bars, notes: voice(&p.notes), bass: voice(&p.bass), pickup: p.pickup && first == 0, rhythm: p.rhythm, ..Default::default() }
 }
 
 /// Name of a note, "F♯".
