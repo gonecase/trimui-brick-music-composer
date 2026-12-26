@@ -11,6 +11,20 @@ pub const SAMPLE_RATE: u32 = 48_000;
 
 pub type SharedSynth = Arc<Mutex<Synth>>;
 
+/// Something that makes sound; `Synth` is one, and an app can bring its own.
+pub trait Source: Send {
+    /// Fill interleaved stereo f32 samples.
+    fn render(&mut self, out: &mut [f32]);
+}
+
+pub type SharedSource = Arc<Mutex<dyn Source>>;
+
+impl Source for Synth {
+    fn render(&mut self, out: &mut [f32]) {
+        Synth::render(self, out)
+    }
+}
+
 pub fn shared() -> SharedSynth {
     Arc::new(Mutex::new(Synth::new()))
 }

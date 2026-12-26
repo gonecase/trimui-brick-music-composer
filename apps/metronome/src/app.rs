@@ -1,0 +1,693 @@
+//! The app: what is set, what the buttons do, and the menu.
+
+use crate::beat::Beat;
+use crate::drone::DroneSet;
+use crate::engine::{SharedEngine, Status, BPM};
+use crate::layers::Layers;
+use crate::page::{add, step, After, Feature, Kind, Line, Now, Page};
+use crate::phrase::Phrase;
+use crate::practice::Practice;
+use crate::program::{Cycle, Hit, Level, Program};
+use crate::saved::{self, Setup};
+use crate::sounds::Sound;
+use crate::tala::Tala;
+use crate::view;
+use crate::words;
+use brick_core::{theme_index, Button, Canvas, Input, Theme, THEMES};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const PREFS: &str = "prefs.json";
+
+/// Markings of a mechanical metronome, with a few beyond its ends.
+const MARKS: [u32; 53] = [
+    20, 25, 30, 35, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 63, 66, 69, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 126,
+    132, 138, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 250, 260, 270, 280, 290, 300,
+];
+
+pub fn version() -> String {
+    match option_env!("METRONOME_BUILD") {
+        Some(t) => format!("{}, built {t}", env!("CARGO_PKG_VERSION")),
+        None => format!("{}, development", env!("CARGO_PKG_VERSION")),
+    }
+}
+
+/// What is remembered: the sounds, and how the screen looks. Nothing of what was played.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub sound: Sound,
+    /// Percent.
+    pub volume: u32,
+    pub drone: DroneSet,
+    pub theme: String,
+    /// Percent.
+    pub text: u32,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { sound: Sound::Click, volume: 100, drone: DroneSet::default(), theme: THEMES[0].name.into(), text: 100 }
+    }
+}
+
+/// What plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Plain,
+    Beat,
+    Layers,
+    Tala,
+    Phrase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPage {
+    Home,
+    Beat,
+    Layers,
+    Tala,
+    Phrase,
+    Practice,
+    Sound,
+    Drone,
+    Saved,
+    Screen,
+    Buttons,
+}
+
+/// Pages that a line of the first page opens; the line before them is the plain click.
+const HOME: [MenuPage; 10] = [
+    MenuPage::Beat,
+    MenuPage::Layers,
+    MenuPage::Tala,
+    MenuPage::Phrase,
+    MenuPage::Practice,
+    MenuPage::Sound,
+    MenuPage::Drone,
+    MenuPage::Saved,
+    MenuPage::Screen,
+    MenuPage::Buttons,
+];
+
+impl MenuPage {
+    pub fn name(self) -> &'static str {
+        match self {
+            MenuPage::Home => "Metronome",
+            MenuPage::Beat => "Beats and accents",
+            MenuPage::Layers => "Layers",
+            MenuPage::Tala => "Carnatic talas",
+            MenuPage::Phrase => "Rhythm phrase",
+            MenuPage::Practice => "Practice",
+            MenuPage::Sound => "Sound",
+            MenuPage::Drone => "Drone",
+            MenuPage::Saved => "Saved setups",
+            MenuPage::Screen => "Screen",
+            MenuPage::Buttons => "Buttons",
+        }
+    }
+
+    fn mode(self) -> Option<Mode> {
+        match self {
+            MenuPage::Beat => Some(Mode::Beat),
+            MenuPage::Layers => Some(Mode::Layers),
+            MenuPage::Tala => Some(Mode::Tala),
+            MenuPage::Phrase => Some(Mode::Phrase),
+            _ => None,
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            MenuPage::Beat => "A bar with accents, groups, clicks between beats and swing",
+            MenuPage::Layers => "Several rhythms in one cycle, such as 3 against 2",
+            MenuPage::Tala => "All 35 talas in 5 nadais, and the chapu talas",
+            MenuPage::Phrase => "Write or generate a rhythm and practise it slow and fast",
+            MenuPage::Practice => "Count in, silent rounds, speeding up, timer",
+            MenuPage::Sound => "What the click sounds like",
+            MenuPage::Drone => "A tanpura, with or without the click; FN2 turns it on",
+            MenuPage::Saved => "Keep this setup, or open one you kept",
+            MenuPage::Screen => "Colours and text size",
+            MenuPage::Buttons => "What each button does",
+            MenuPage::Home => "",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Menu {
+    pub page: MenuPage,
+    pub row: usize,
+    /// Row of the first page to come back to.
+    pub home: usize,
+}
+
+pub struct App {
+    engine: SharedEngine,
+    pub prefs: Prefs,
+    pub bpm: u32,
+    pub mode: Mode,
+    pub beat: Beat,
+    pub layers: Layers,
+    pub tala: Tala,
+    pub phrase: Phrase,
+    pub practice: Practice,
+    pub menu: Option<Menu>,
+    pub message: String,
+    pub saved: Vec<Setup>,
+    /// X was pressed once on this saved setup; again deletes it.
+    delete: Option<usize>,
+    dir: Option<PathBuf>,
+    /// Segments in one round of the feature.
+    segments: usize,
+    /// Tempo and round from which "speed up" counts.
+    from: (u32, u32),
+    taps: Vec<Instant>,
+    last_frame: Instant,
+    was_playing: bool,
+    quit: bool,
+    pub desktop_keys: bool,
+}
+
+impl App {
+    pub fn new(engine: SharedEngine) -> Self {
+        let mut app = Self {
+            engine,
+            prefs: Prefs::default(),
+            bpm: 60,
+            mode: Mode::Plain,
+            beat: Beat::default(),
+            layers: Layers::default(),
+            tala: Tala::default(),
+            phrase: Phrase::default(),
+            practice: Practice::default(),
+            menu: None,
+            message: String::new(),
+            saved: Vec::new(),
+            delete: None,
+            dir: None,
+            segments: 1,
+            from: (60, 0),
+            taps: Vec::new(),
+            last_frame: Instant::now(),
+            was_playing: false,
+            quit: false,
+            desktop_keys: false,
+        };
+        app.apply();
+        app
+    }
+
+    /// Read what was remembered in `dir`, and keep it there.
+    pub fn with_data(mut self, dir: PathBuf) -> Self {
+        if let Ok(s) = std::fs::read_to_string(dir.join(PREFS)) {
+            match serde_json::from_str(&s) {
+                Ok(p) => self.prefs = p,
+                Err(e) => log::error!("prefs: {e}"),
+            }
+        }
+        self.saved = saved::load(&dir);
+        self.dir = Some(dir);
+        self.apply();
+        self
+    }
+
+    pub fn with_desktop_keys(mut self, on: bool) -> Self {
+        self.desktop_keys = on;
+        self
+    }
+
+    pub fn save(&self) {
+        let Some(dir) = &self.dir else { return };
+        let write = || saved::write(dir, PREFS, &serde_json::to_string_pretty(&self.prefs)?);
+        if let Err(e) = write() {
+            log::error!("prefs: {e}");
+        }
+    }
+
+    pub fn theme(&self) -> &'static Theme {
+        &THEMES[theme_index(&self.prefs.theme)]
+    }
+
+    fn with_engine<T>(&self, f: impl FnOnce(&mut crate::engine::Engine) -> T) -> T {
+        f(&mut self.engine.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn status(&self) -> Status {
+        self.with_engine(|e| e.status())
+    }
+
+    pub fn drone_on(&self) -> bool {
+        self.with_engine(|e| e.drone.live)
+    }
+
+    /// The present moment for the feature on the screen.
+    pub fn now(&self, s: &Status) -> Now {
+        self.practice.now(s, self.segments)
+    }
+
+    /// What plays instead of the plain click.
+    pub fn feature(&self) -> Option<&dyn Feature> {
+        self.feature_of(self.mode)
+    }
+
+    fn feature_of(&self, m: Mode) -> Option<&dyn Feature> {
+        match m {
+            Mode::Plain => None,
+            Mode::Beat => Some(&self.beat),
+            Mode::Layers => Some(&self.layers),
+            Mode::Tala => Some(&self.tala),
+            Mode::Phrase => Some(&self.phrase),
+        }
+    }
+
+    fn feature_mut(&mut self) -> Option<&mut dyn Feature> {
+        match self.mode {
+            Mode::Plain => None,
+            Mode::Beat => Some(&mut self.beat),
+            Mode::Layers => Some(&mut self.layers),
+            Mode::Tala => Some(&mut self.tala),
+            Mode::Phrase => Some(&mut self.phrase),
+        }
+    }
+
+    fn plain(&self) -> Program {
+        // a voice needs numbers to say, so it counts to four
+        let n = if self.prefs.sound == Sound::Count { 4 } else { 1 };
+        let hit = |i| Hit { word: words::said(self.prefs.sound, i, 0, 1), ..Hit::new(i as f64, self.prefs.sound, Level::Normal) };
+        Program::repeat(&Cycle::new(n as f64, (0..n).map(hit).collect()))
+    }
+
+    /// Give the engine everything that is set.
+    fn apply(&mut self) {
+        let p = self.feature().map_or_else(|| self.plain(), |f| f.program(self.prefs.sound));
+        self.segments = p.segments.len();
+        let p = self.practice.apply(&p, self.prefs.sound);
+        let (bpm, volume, drone) = (self.bpm as f64, self.prefs.volume as f32 / 100.0, self.prefs.drone);
+        self.with_engine(|e| {
+            (e.bpm, e.volume, e.drone.set) = (bpm, volume, drone);
+            e.set(p);
+        });
+    }
+
+    pub fn set_bpm(&mut self, bpm: u32) {
+        self.bpm = bpm.clamp(*BPM.start() as u32, *BPM.end() as u32);
+        self.from = (self.bpm, self.now(&self.status()).round);
+        let bpm = self.bpm as f64;
+        self.with_engine(|e| e.bpm = bpm);
+    }
+
+    pub fn start(&mut self) {
+        self.apply();
+        self.from = (self.bpm, 0);
+        let drone = self.prefs.drone.on;
+        self.with_engine(|e| {
+            e.drone.live |= drone;
+            e.start();
+        });
+        self.was_playing = true;
+    }
+
+    pub fn stop(&mut self) {
+        self.with_engine(|e| e.stop());
+        self.was_playing = false;
+        if self.practice.climb > 0 {
+            // next time it climbs from the same tempo
+            self.set_bpm(self.from.0);
+        }
+    }
+
+    fn drone(&mut self) {
+        let on = !self.drone_on();
+        self.prefs.drone.on = on;
+        self.with_engine(|e| e.drone.live = on);
+        self.message = if on { "Drone on" } else { "Drone off" }.into();
+        self.save();
+    }
+
+    fn tap(&mut self, now: Instant) {
+        if self.taps.last().is_some_and(|t| now - *t > Duration::from_millis(3000)) {
+            self.taps.clear();
+        }
+        self.taps.push(now);
+        let n = self.taps.len();
+        if n > 6 {
+            self.taps.remove(0);
+        }
+        let n = self.taps.len();
+        if n < 2 {
+            self.message = "Tap A again in time".into();
+            return;
+        }
+        let beat = (now - self.taps[0]).as_secs_f64() / (n - 1) as f64;
+        self.set_bpm((60.0 / beat.max(0.05)).round() as u32);
+    }
+
+    fn preview(&mut self) {
+        let hit = self.feature_mut().and_then(|f| f.preview());
+        if let Some(h) = hit {
+            self.with_engine(|e| e.preview(h));
+        }
+    }
+
+    /// Hear the sound that was just chosen, unless it plays anyway.
+    fn sample(&mut self) {
+        let sound = self.prefs.sound;
+        let word = words::said(sound, 0, 0, 1);
+        self.with_engine(|e| {
+            if !e.status().playing {
+                e.preview(Hit { word, ..Hit::new(0.0, sound, Level::Normal) });
+            }
+        });
+    }
+
+    fn main_button(&mut self, b: Button) {
+        let playing = self.status().playing;
+        match b {
+            Button::Menu => {
+                self.save();
+                self.quit = true;
+                return;
+            }
+            Button::Fn1 => {
+                self.menu = Some(Menu { page: MenuPage::Home, row: 0, home: 0 });
+                return;
+            }
+            Button::Fn2 => return self.drone(),
+            Button::Start => return if playing { self.stop() } else { self.start() },
+            _ => {}
+        }
+        if self.feature_mut().is_some_and(|f| f.button(b, playing)) {
+            self.apply();
+            return self.preview();
+        }
+        match b {
+            Button::Up => self.set_bpm(self.bpm + 1),
+            Button::Down => self.set_bpm(self.bpm - 1),
+            Button::R2 => self.set_bpm(self.bpm + 5),
+            Button::L2 => self.set_bpm(self.bpm.saturating_sub(5)),
+            Button::Right => self.set_bpm(MARKS.into_iter().find(|m| *m > self.bpm).unwrap_or(300)),
+            Button::Left => self.set_bpm(MARKS.into_iter().rev().find(|m| *m < self.bpm).unwrap_or(20)),
+            Button::A => self.tap(Instant::now()),
+            Button::L1 | Button::R1 => {
+                self.prefs.volume = add(self.prefs.volume, if b == Button::R1 { 10 } else { -10 }, 0..=150);
+                self.message = format!("Click volume {}%", self.prefs.volume);
+                self.apply();
+                self.save();
+            }
+            Button::X => {
+                let i = Sound::ALL.iter().position(|s| *s == self.prefs.sound).unwrap_or(0);
+                self.set_sound(Sound::ALL[(i + 1) % Sound::ALL.len()]);
+                self.message = format!("Sound: {}", self.prefs.sound.name());
+            }
+            _ => {}
+        }
+    }
+
+    fn set_sound(&mut self, s: Sound) {
+        self.prefs.sound = s;
+        self.apply();
+        self.sample();
+        self.save();
+    }
+
+    // ---- menu --------------------------------------------------------------
+
+    pub fn lines(&self, page: MenuPage) -> Vec<Line> {
+        match page {
+            MenuPage::Home => {
+                let now = if self.mode == Mode::Plain { "on" } else { "" };
+                let mut v = vec![Line::press("Plain click", now, "Back to a simple metronome")];
+                v.extend(HOME.iter().map(|p| {
+                    let value = match p {
+                        MenuPage::Practice => on_off(self.practice.is_on()).into(),
+                        MenuPage::Sound => self.prefs.sound.name().into(),
+                        MenuPage::Drone => on_off(self.drone_on()).into(),
+                        MenuPage::Saved => self.saved.len().to_string(),
+                        MenuPage::Screen => self.prefs.theme.clone(),
+                        _ if p.mode() == Some(self.mode) => self.feature().map_or(String::new(), |f| f.title()),
+                        _ => String::new(),
+                    };
+                    Line::press(p.name(), value, p.hint())
+                }));
+                v.push(Line::info("Version", version(), "Which build this is"));
+                v
+            }
+            MenuPage::Beat => self.beat.lines(),
+            MenuPage::Layers => self.layers.lines(),
+            MenuPage::Tala => self.tala.lines(),
+            MenuPage::Phrase => self.phrase.lines(),
+            MenuPage::Practice => self.practice.lines(),
+            MenuPage::Drone => self.prefs.drone.lines(),
+            MenuPage::Sound => {
+                let mut v = vec![
+                    Line::change("Sound", self.prefs.sound.name(), "Claves and clicks, or a voice that counts"),
+                    Line::change("Volume", format!("{}%", self.prefs.volume), "Of the clicks; the drone has its own"),
+                ];
+                if self.prefs.sound.speaks() && !self.with_engine(|e| e.bank.has_voice(self.prefs.sound)) {
+                    v.push(Line::info("Voice", "not recorded yet", "Claves play until there is a recording"));
+                }
+                v
+            }
+            MenuPage::Saved => {
+                let mut v = vec![Line::press("Save this setup", "", "Keeps the tempo, the rhythm and the practice settings")];
+                v.extend(self.saved.iter().map(|s| Line::press(&s.name, "", "A opens it, X deletes it")));
+                v
+            }
+            MenuPage::Screen => vec![
+                Line::change("Colours", self.prefs.theme.clone(), "Colour theme"),
+                Line::change("Text size", format!("{}%", self.prefs.text), "Size of menus and bars"),
+            ],
+            MenuPage::Buttons => BUTTONS.iter().map(|(b, s)| Line::info(b, *s, "On the main screen")).collect(),
+        }
+    }
+
+    fn change(&mut self, page: MenuPage, row: usize, d: i32) {
+        match page {
+            MenuPage::Beat => self.beat.change(row, d),
+            MenuPage::Layers => self.layers.change(row, d),
+            MenuPage::Tala => self.tala.change(row, d),
+            MenuPage::Phrase => self.phrase.change(row, d),
+            MenuPage::Practice => self.practice.change(row, d),
+            MenuPage::Drone => {
+                self.prefs.drone.change(row, d);
+                // row 0 turns it on or off: hear that at once
+                if row == 0 {
+                    let on = self.prefs.drone.on;
+                    self.with_engine(|e| e.drone.live = on);
+                }
+            }
+            MenuPage::Sound if row == 0 => return self.set_sound(step(&Sound::ALL, self.prefs.sound, d)),
+            MenuPage::Sound if row == 1 => self.prefs.volume = add(self.prefs.volume, d * 10, 0..=150),
+            MenuPage::Screen if row == 0 => {
+                let n = THEMES.len() as i32;
+                self.prefs.theme = THEMES[(theme_index(&self.prefs.theme) as i32 + d).rem_euclid(n) as usize].name.into();
+            }
+            MenuPage::Screen => self.prefs.text = add(self.prefs.text, d * 10, 80..=160),
+            _ => return,
+        }
+        self.apply();
+        if page.mode().is_some() {
+            self.preview();
+        } else {
+            self.save();
+        }
+    }
+
+    /// Practice settings and the feature start fresh with the plain click.
+    fn go_plain(&mut self) {
+        self.mode = Mode::Plain;
+        self.practice = Practice::default();
+        self.apply();
+    }
+
+    fn keep(&mut self) {
+        let title = self.feature().map_or("Plain click".into(), |f| f.title());
+        let mut name = format!("{title}, {}", self.bpm);
+        let mut n = 2;
+        while self.saved.iter().any(|s| s.name == name) {
+            name = format!("{title}, {} ({n})", self.bpm);
+            n += 1;
+        }
+        self.saved.push(Setup {
+            name: name.clone(),
+            mode: self.mode,
+            bpm: self.bpm,
+            beat: self.beat.clone(),
+            layers: self.layers.clone(),
+            tala: self.tala.clone(),
+            phrase: self.phrase.clone(),
+            practice: self.practice.clone(),
+        });
+        self.message = if self.store() { format!("Saved as {name}") } else { "Could not write to the card".into() };
+    }
+
+    fn store(&self) -> bool {
+        let Some(dir) = &self.dir else { return true };
+        saved::store(dir, &self.saved).inspect_err(|e| log::error!("saved: {e}")).is_ok()
+    }
+
+    pub fn open(&mut self, s: Setup) {
+        (self.mode, self.bpm) = (s.mode, s.bpm);
+        (self.beat, self.layers, self.tala, self.phrase, self.practice) = (s.beat, s.layers, s.tala, s.phrase, s.practice);
+        self.apply();
+        self.set_bpm(self.bpm);
+    }
+
+    fn press(&mut self, m: Menu) {
+        match m.page {
+            MenuPage::Home if m.row == 0 => {
+                self.go_plain();
+                self.menu = None;
+            }
+            MenuPage::Home => {
+                let Some(&page) = HOME.get(m.row - 1) else { return };
+                if let Some(mode) = page.mode() {
+                    if self.mode != mode {
+                        self.mode = mode;
+                        self.apply();
+                    }
+                }
+                self.menu = Some(Menu { page, row: 0, home: m.row });
+            }
+            MenuPage::Saved if m.row == 0 => self.keep(),
+            MenuPage::Saved => {
+                self.open(self.saved[m.row - 1].clone());
+                self.menu = None;
+            }
+            _ => {
+                let after = self.feature_mut().map_or(After::Stay, |f| f.press(m.row));
+                self.apply();
+                self.preview();
+                if after == After::Close {
+                    self.menu = None;
+                }
+            }
+        }
+    }
+
+    fn menu_button(&mut self, b: Button) {
+        let Some(mut m) = self.menu else { return };
+        let lines = self.lines(m.page);
+        m.row = m.row.min(lines.len() - 1);
+        let line = &lines[m.row];
+        let delete = self.delete.take();
+        match b {
+            Button::Up => m.row = (m.row + lines.len() - 1) % lines.len(),
+            Button::Down => m.row = (m.row + 1) % lines.len(),
+            Button::Left | Button::Right if line.kind == Kind::Change => self.change(m.page, m.row, if b == Button::Right { 1 } else { -1 }),
+            Button::A if line.kind == Kind::Change => self.change(m.page, m.row, 1),
+            Button::A if line.kind == Kind::Press => {
+                self.menu = Some(m);
+                return self.press(m);
+            }
+            Button::X if m.page == MenuPage::Saved && m.row > 0 => {
+                if delete == Some(m.row) {
+                    let gone = self.saved.remove(m.row - 1);
+                    m.row -= 1;
+                    self.message = if self.store() { format!("Deleted {}", gone.name) } else { "Could not write to the card".into() };
+                } else {
+                    self.delete = Some(m.row);
+                    self.message = "Press X again to delete it".into();
+                }
+            }
+            Button::B if m.page == MenuPage::Home => {
+                self.menu = None;
+                return;
+            }
+            Button::B => m = Menu { page: MenuPage::Home, row: m.home, home: m.home },
+            Button::Fn1 => {
+                self.menu = None;
+                return;
+            }
+            Button::Fn2 => self.drone(),
+            Button::Start => {
+                if self.status().playing {
+                    self.stop()
+                } else {
+                    self.start()
+                }
+            }
+            Button::Menu => {
+                self.save();
+                self.quit = true;
+            }
+            _ => {}
+        }
+        // a change can take lines away
+        m.row = m.row.min(self.lines(m.page).len() - 1);
+        self.menu = Some(m);
+    }
+}
+
+fn on_off(on: bool) -> &'static str {
+    crate::page::on_off(on)
+}
+
+/// Shown in the menu.
+pub const BUTTONS: [(&str, &str); 10] = [
+    ("Start", "start and stop"),
+    ("Up, Down", "tempo, one at a time"),
+    ("L2, R2", "tempo, five at a time"),
+    ("Left, Right", "tempo, next marking"),
+    ("A", "tap the tempo"),
+    ("L1, R1", "click volume"),
+    ("X", "next sound"),
+    ("FN2 or Menu + Y", "drone"),
+    ("FN1 or Menu + X", "menu"),
+    ("Menu", "quit"),
+];
+
+impl brick_core::App for App {
+    fn input(&mut self, input: Input) {
+        let b = match input {
+            Input::Press(b) | Input::Repeat(b) => b,
+            Input::Release(_) => return,
+        };
+        self.message.clear();
+        if self.menu.is_some() {
+            self.menu_button(b);
+        } else {
+            self.main_button(b);
+        }
+    }
+
+    fn update(&mut self) -> bool {
+        let s = self.status();
+        if self.was_playing && !s.playing {
+            self.stop();
+            return true;
+        }
+        if s.playing && self.practice.climb > 0 {
+            let round = self.now(&s).round;
+            let bpm = self.practice.tempo(self.from.0, round.saturating_sub(self.from.1));
+            if bpm != self.bpm {
+                self.bpm = bpm;
+                self.with_engine(|e| e.bpm = bpm as f64);
+            }
+        }
+        if s.playing && self.practice.minutes > 0 && s.seconds >= self.practice.minutes as f32 * 60.0 {
+            self.stop();
+            self.with_engine(|e| e.drone.live = false);
+            self.message = format!("{} minutes done", self.practice.minutes);
+            return true;
+        }
+        // 30 pictures a second are enough, and leave the processor time for the sound
+        if !s.playing || self.last_frame.elapsed() < Duration::from_millis(30) {
+            return false;
+        }
+        self.last_frame = Instant::now();
+        true
+    }
+
+    fn draw(&mut self, c: &mut Canvas) {
+        view::draw(self, c);
+    }
+
+    fn should_quit(&self) -> bool {
+        self.quit
+    }
+}

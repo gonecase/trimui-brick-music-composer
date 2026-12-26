@@ -1,7 +1,7 @@
 //! SDL2 runner shared by desktop (macOS) and the Brick. Owns the window, maps keyboard and
 //! joystick to `Button`s, runs the audio callback, and implements the dev-runner reload exit.
 
-use brick_audio::{Guitar, GuitarState, SharedSynth, SAMPLE_RATE};
+use brick_audio::{Guitar, GuitarState, SharedSource, SharedSynth, SAMPLE_RATE};
 use brick_core::{App, Button, Canvas, Input, MenuChords, Repeater, SCREEN_H, SCREEN_W};
 use sdl2::audio::{AudioCallback, AudioSpecDesired};
 use sdl2::event::Event;
@@ -30,7 +30,7 @@ pub struct Options {
     pub ppi: f32,
     /// Dev mode: exit with `EXIT_RELOAD` when `/tmp/mz-reload` appears.
     pub dev: bool,
-    pub synth: Option<SharedSynth>,
+    pub synth: Option<SharedSource>,
 }
 
 impl Options {
@@ -107,7 +107,7 @@ pub fn load_guitar(synth: SharedSynth) {
     });
 }
 
-struct AudioOut(SharedSynth);
+struct AudioOut(SharedSource);
 
 impl AudioCallback for AudioOut {
     type Channel = f32;
