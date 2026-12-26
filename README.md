@@ -78,7 +78,7 @@ decides what comes next: another step of the course, or in free practice the lev
 | A | listen to the piece; again to stop |
 | X | new music for the same step or level, also while looking it over or reading (Select in the rating box) |
 | Y | show or hide the tab (hidden at first; the choice is kept) |
-| Select | rate now, after at least one read |
+| Select | today's list; after a read, mark missed bars and rate |
 | Left/Right, Up/Down | bar or line where reading starts; B goes back to bar 1 |
 | L1/R1 | course: step back or on; free practice: lock a position (by level, open, I to XII) |
 | L2/R2 | tempo |
@@ -101,11 +101,38 @@ endings, two moving voices, shifts, high positions, and whole pieces of 16 to 24
   go on, "hard" repeats the step with new music, "too hard" goes back one step in the unit.
 - The first time you read a piece there are some seconds to look it over; the status bar names the
   hardest bar. Start begins at once. Menu > Reading sets the time.
-- Look ahead (Menu > Reading) hides the bar you are playing; it comes back afterwards, to check it.
+- Look ahead (Menu > Reading) hides the bar you are playing, or that one and the next; they come
+  back afterwards, to check them.
+- Empty bars (Menu > Reading) leaves some bars blank while you read, to practise counting on and
+  joining in again. They do not count as read.
+- Fluent tempo (Menu > Reading) is the speed to aim for in a unit. Units read at it with at most one
+  missed bar get a bar on the left edge of the map.
 - Y after reading, or Menu > Reading > Same music in, moves the piece to another position.
 - The first page of Progress is the map of the course.
 
 The units are a table in `apps/sight/src/course.rs`. All music is generated.
+
+### After reading
+
+- Which bars went wrong? Left and Right choose a bar, A marks it, X plays it, Start goes on. The
+  number of marked bars suggests a rating. Menu > Reading > Mark missed bars turns this off.
+- What marked bars have in them (key, position, rhythms, leaps and so on) is counted. Progress shows
+  what is hard for you, and about a third of the new music has more of it (Menu > Drills and test >
+  Use my weak spots).
+
+### Today
+
+Select on the score, or the first row of the menu: about ten minutes, with the reason for each part.
+A drill to warm up, something to repeat, the next step of the course, a weak spot and an easy piece.
+Only the course part moves your place in the course. The list is new every day and can be left out.
+
+### Drills and test
+
+- Find the note, Name the note, Bar from memory, Hear it first. You say yourself if you were right (A)
+  or wrong (B); wrong cards come back. Up and Down change the time, Menu leaves the drill.
+- Cold-read test: once a week, after the first ten pieces. New music, one try, no listening. The
+  score, 0 to 100, counts how hard the music is and how many bars were right. It starts low on
+  purpose: 100 is the whole course without a mistake.
 
 ### Free practice
 
@@ -113,7 +140,8 @@ Menu > Mode.
 
 - Levels add eighths, dotted notes, rests, syncopation, sixteenths and triplets, more keys, key
   changes, accidentals, higher positions, position shifts, two-note chords and compound time. The
-  menu can fix any of these: key, mode, key changes, time, accidentals, chords, strings, length.
+  menu can fix any of these: key, mode, key changes, time, accidentals, chords, strings, length,
+  dynamics, repeats and style (study, minuet, waltz, march, chorale, song, jazz).
 - From level 9 the music has dynamics and articulation, from 15 repeats and endings. The guitar plays
   them, and the metronome, the moving line and the bars you read follow repeats and "rit.".
 - Each locked position has its own level. A new one starts a bit below your best level.
@@ -124,7 +152,8 @@ Menu > Mode.
 ### Files
 
 The history is in `Minizart/sight/history.jsonl` on the card (`data/sight` on the desktop), outside the
-app folder. It has one line per rated piece and is only ever added to; the place in the course follows from it. Unknown fields and damaged
+app folder. It has one line per rated piece, drill or test and is only ever added to; the place in the course follows from it.
+`track` says what it was: `course`, `review`, `weak`, `easy`, `cold`, `drill`, or free practice. Unknown fields and damaged
 lines are skipped, so newer and older versions of the app can read the same file. Choices are in
 `prefs.json` next to it.
 

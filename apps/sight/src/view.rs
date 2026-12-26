@@ -8,7 +8,7 @@ use crate::app::{key_at, place_name, Mode, Trainer};
 use crate::coach;
 use crate::course::{self, STEPS, UNITS};
 use crate::menu::{Page, Row};
-use crate::music::{position_name, Note, Piece, Signs, Style};
+use crate::music::{position_name, Meter, Note, Piece, Signs, Style};
 use crate::progress::{day, RATINGS};
 use brick_core::{music, ui, ui_bold, Align, Button, Canvas, Rgb, Theme, SCREEN_H, SCREEN_W};
 use satb::view::{draw_ui_with_music as text, width_ui_with_music as text_w};
@@ -108,8 +108,13 @@ fn change_w(from: i8, to: i8) -> f32 {
 }
 
 /// Space from the left edge to the first barline-free note, in staff spaces.
-fn prefix_w(key: i8, time: bool) -> f32 {
-    3.4 + key.unsigned_abs() as f32 * KEY_STEP + if time { 3.4 } else { 0.9 }
+fn prefix_w(key: i8, time: Option<Meter>) -> f32 {
+    3.4 + key.unsigned_abs() as f32 * KEY_STEP + time.map_or(0.9, |m| 1.6 + time_w(m))
+}
+
+/// Width of a time signature; two digits need more.
+fn time_w(m: Meter) -> f32 {
+    if m.beats >= 10 { 3.4 } else { 1.8 }
 }
 
 /// Split the piece into lines of at most `most` bars that fit the screen.
@@ -160,7 +165,7 @@ pub(crate) fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut b = 0;
     while b < p.bars.len() {
-        let prefix = prefix_w(p.bars[b].key, b == 0);
+        let prefix = prefix_w(p.bars[b].key, (b == 0).then_some(p.meter));
         let avail = (X1 - X0) / sp - prefix;
         let fixed = |n: usize| (b + 1..b + n).filter(|&i| changed(i)).map(|i| change_w(p.bars[i - 1].key, p.bars[i].key)).sum::<f32>() + (b..b + n).map(sign_w).sum::<f32>();
         // busy bars may be squeezed a little before one moves to the next line
@@ -433,10 +438,10 @@ fn draw_key(f: &Frame, c: &mut Canvas, key: i8, cancel: bool, x: f32, bottom: f3
     }
 }
 
-fn draw_number(c: &mut Canvas, sp: f32, x: f32, y: f32, n: u32, col: Rgb) {
+fn draw_number(c: &mut Canvas, sp: f32, x: f32, y: f32, width: f32, n: u32, col: Rgb) {
     let digits: Vec<char> = n.to_string().chars().filter_map(|d| char::from_u32(0xE080 + d.to_digit(10)?)).collect();
     let w: f32 = digits.iter().map(|&d| music().glyph_box(d, 4.0 * sp).2).sum();
-    let mut x = x + (1.8 * sp - w) / 2.0;
+    let mut x = x + (width * sp - w) / 2.0;
     for d in digits {
         c.glyph(music(), 4.0 * sp, x, y, col, d);
         x += music().glyph_box(d, 4.0 * sp).2 + 1.0;
@@ -477,8 +482,8 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
     draw_key(f, c, first.key, false, X0 + 3.4 * sp, bottom);
     if line.first == 0 {
         let x = X0 + (4.1 + first.key.unsigned_abs() as f32 * KEY_STEP) * sp;
-        draw_number(c, sp, x, bottom - 3.0 * sp, p.meter.beats, t.ink);
-        draw_number(c, sp, x, bottom - sp, p.meter.unit, t.ink);
+        draw_number(c, sp, x, bottom - 3.0 * sp, time_w(p.meter), p.meter.beats, t.ink);
+        draw_number(c, sp, x, bottom - sp, time_w(p.meter), p.meter.unit, t.ink);
     }
     if let Some((ty, gap)) = f.tab {
         for s in 0..6 {
@@ -1019,7 +1024,8 @@ fn draw_menu(e: &Trainer, c: &mut Canvas, m: &Metrics) {
         c.draw_text(ui(), m.px, x + 44.0, y, if here { t.ink } else { t.dim }, row.label());
         let value = e.value(row);
         if row.opens() {
-            text(c, vx + m.px, y, m.px, if here { t.ink } else { t.dim }, &value);
+            let px = fit(c, m.px, x + w - 32.0 - m.px * 0.8 - (vx + m.px), &value);
+            text(c, vx + m.px, y, px, if here { t.ink } else { t.dim }, &value);
             c.draw_text_aligned(ui_bold(), m.px, x + w - 32.0, y, Align::Right, t.accent, "\u{203A}");
         } else {
             let vw = text(c, vx + m.px, y, m.px, t.ink, &value);
