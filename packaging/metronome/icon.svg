@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">
+<!-- A mechanical metronome with its pendulum to one side. -->
+<rect x="15" y="15" width="270" height="270" rx="58" fill="#1f7a72"/>
+<path d="M122 52H178Q186 52 188 60L228 238Q230 248 220 248H80Q70 248 72 238L112 60Q114 52 122 52Z" fill="#fff6e6"/>
+<path d="M128 76H172L196 194H104Z" fill="#8a4b20"/>
+<g stroke="#ffc55c" stroke-width="4"><path d="M138 96H162M136 114H164M134 132H166M132 150H168M130 168H170"/></g>
+<path d="M150 206L204 62" stroke="#2a1a12" stroke-width="9" stroke-linecap="round"/>
+<path d="M170 98L200 109L190 137L160 126Z" fill="#e8743b" stroke="#2a1a12" stroke-width="5" stroke-linejoin="round"/>
+<rect x="92" y="204" width="116" height="14" rx="4" fill="#2a1a12"/>
+</svg>
