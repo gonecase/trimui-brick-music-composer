@@ -1,10 +1,12 @@
 //! The trainer: the piece on screen, reading and listening, rating, and what is saved.
 
 use crate::course::{self, Place, STEPS, UNITS};
-use crate::facts;
+use crate::coach::{self, Task};
+use crate::facts::{self, Tag};
 use crate::menu::Menu;
-use crate::music::{generate, key_title, position_name, tempo_for, unlock, Piece, Request, MAX_LEVEL, MAX_POSITION, TPQ};
+use crate::music::{compose, generate, key_title, position_name, tempo_for, unlock, Piece, Request, MAX_LEVEL, MAX_POSITION, TPQ};
 use crate::progress::{track, Entry, Progress, RATINGS};
+use crate::today::{track_of, Today};
 use brick_audio::{ClickEvent, ClickLevel, Instrument, NoteEvent, SharedSynth, SAMPLE_RATE};
 use brick_core::{theme_index, App, Button, Canvas, Input, Theme, THEMES};
 use satb::metronome::Metronome;
@@ -44,6 +46,8 @@ pub struct Prefs {
     pub look_ahead: bool,
     /// After reading, mark the bars that went wrong.
     pub mark: bool,
+    /// Now and then write music with what is hard for you.
+    pub aim: bool,
     pub request: Request,
     /// Beats per minute; `None` follows the level.
     pub tempo: Option<u32>,
@@ -74,6 +78,7 @@ impl Default for Prefs {
             scan: 10,
             look_ahead: false,
             mark: true,
+            aim: true,
             request: Request::default(),
             tempo: None,
             theme: THEMES[0].name.into(),
@@ -126,6 +131,15 @@ pub struct Trainer {
     pub level: f32,
     /// Place in the course the piece is for; none in free practice.
     pub lesson: Option<Place>,
+    /// Task of today's list that the piece is for.
+    pub task: Option<Task>,
+    pub today: Today,
+    /// The piece is a cold read, at this grade.
+    pub cold: Option<f32>,
+    /// Weak spot that the piece has more of.
+    pub aimed: Option<Tag>,
+    /// Level whose tempo suits the piece.
+    pace: u32,
     /// Tab is on screen.
     pub tab: bool,
     track: String,
@@ -177,6 +191,11 @@ impl Trainer {
             piece,
             level: 1.0,
             lesson: None,
+            task: None,
+            today: Today::default(),
+            cold: None,
+            aimed: None,
+            pace: 1,
             tab: false,
             track: track(None),
             tempo: 60,
@@ -251,6 +270,8 @@ impl Trainer {
         self.new_piece();
         if self.progress.entries.is_empty() {
             self.message = "Welcome! Start: read along. FN1: menu".into();
+        } else {
+            self.message = "Select: practice for today".into();
         }
         self
     }
@@ -306,28 +327,50 @@ impl Trainer {
 
     /// Tempo that suits the piece.
     pub(crate) fn suggested_tempo(&self) -> u32 {
-        let level = match self.lesson {
-            Some(at) => course::tempo_level(at),
-            None => self.level as u32,
-        };
-        tempo_for(level, self.piece.meter)
+        tempo_for(self.pace, self.piece.meter)
     }
 
     pub fn new_piece(&mut self) {
         self.stop();
-        if self.prefs.free {
+        let now = satb::library::now();
+        let weak = if self.prefs.aim && self.cold.is_none() { coach::weak(&self.progress, now) } else { Vec::new() };
+        let planned = self.task.filter(|t| !matches!(t, Task::Course(_) | Task::Flash(_))).and_then(|t| Some((t, coach::plan_for(&self.progress, t, &mut self.rng)?)));
+        self.aimed = None;
+        if self.cold.is_some() {
+            let plan = coach::cold_plan(&self.progress, &mut self.rng);
+            self.lesson = None;
+            self.pace = plan.rhythm * 3;
+            self.piece = compose(&plan, &mut self.rng);
+        } else if let Some((task, plan)) = planned {
+            self.lesson = match task {
+                Task::Review(at) | Task::Easy(at) => Some(at),
+                _ => None,
+            };
+            self.track = track_of(self.task).into();
+            self.level = 0.0;
+            self.pace = plan.rhythm * 3;
+            self.piece = match task {
+                Task::Weak(tag) => coach::aim_at(|r| compose(&plan, r), &[tag], &mut self.rng).0,
+                _ => compose(&plan, &mut self.rng),
+            };
+        } else if self.prefs.free && self.task.is_none() {
             self.lesson = None;
             self.track = track(self.prefs.request.position);
             self.level = self.current_level();
-            self.piece = generate(self.level as u32, &self.prefs.request, &mut self.rng);
+            self.pace = self.level as u32;
+            let (level, request) = (self.pace, &self.prefs.request);
+            (self.piece, self.aimed) = coach::aim(|r| generate(level, request, r), &weak, &mut self.rng);
         } else {
             let at = self.current_place();
             self.lesson = Some(at);
             self.track = course::TRACK.into();
             self.level = 0.0;
-            self.piece = course::write(at, &mut self.rng);
+            self.pace = course::tempo_level(at);
+            // a scale is a scale
+            let weak = if at.step == 0 { &[] } else { &weak[..] };
+            (self.piece, self.aimed) = coach::aim(|r| course::write(at, r), weak, &mut self.rng);
         }
-        self.tempo = self.prefs.tempo.unwrap_or_else(|| self.suggested_tempo());
+        self.tempo = self.prefs.tempo.filter(|_| self.cold.is_none()).unwrap_or_else(|| self.suggested_tempo());
         self.tab = self.prefs.tab && !self.piece.rhythm;
         self.bar = 0;
         self.scroll = 0.0;
@@ -367,21 +410,15 @@ impl Trainer {
         self.stale = true;
     }
 
-    fn rate(&mut self, answer: usize) {
-        let rating = answer as u8 + 1;
-        let next = self.lesson.map(|at| at.after(rating, course::easy_run(&self.progress)));
-        let after = if self.lesson.is_some() { 0.0 } else { self.progress.next_level(&self.track, rating) };
-        let id = |p: Option<Place>| p.map_or(String::new(), |p| UNITS[p.unit].id.into());
-        let step = |p: Option<Place>| p.map_or(0, |p| p.step as u8 + 1);
+    /// Facts about the piece and the reading, for the history.
+    pub(crate) fn entry(&self) -> Entry {
         let mut positions: Vec<u8> = self.piece.bars.iter().map(|b| b.position).collect();
         positions.sort_unstable();
         positions.dedup();
-        self.progress.add(Entry {
+        Entry {
             time: satb::library::now(),
             track: self.track.clone(),
             level: self.level,
-            after,
-            rating,
             key: self.piece.bars[0].key,
             minor: self.piece.bars[0].minor,
             meter: self.piece.meter.name(),
@@ -391,6 +428,25 @@ impl Trainer {
             bars: self.bars_read,
             seconds: self.seconds.round() as u32,
             tries: self.tries,
+            ..Default::default()
+        }
+    }
+
+    /// Where an answer leads in the course; only its own lessons move you.
+    pub(crate) fn next_place_after(&self, rating: u8) -> Option<Place> {
+        let at = self.lesson.filter(|_| self.track == course::TRACK)?;
+        Some(at.after(rating, course::easy_run(&self.progress)))
+    }
+
+    fn rate(&mut self, answer: usize) {
+        let rating = answer as u8 + 1;
+        let next = self.next_place_after(rating);
+        let after = if crate::progress::is_free(&self.track) { self.progress.next_level(&self.track, rating) } else { 0.0 };
+        let id = |p: Option<Place>| p.map_or(String::new(), |p| UNITS[p.unit].id.into());
+        let step = |p: Option<Place>| p.map_or(0, |p| p.step as u8 + 1);
+        let e = Entry {
+            after,
+            rating,
             unit: id(self.lesson),
             step: step(self.lesson),
             next_unit: id(next),
@@ -398,14 +454,19 @@ impl Trainer {
             marked: self.marked,
             missed: (0..self.missed.len()).filter(|&b| self.missed[b]).map(|b| b as u16).collect(),
             facts: facts::count(&self.piece, &self.read, &self.missed),
-            ..Default::default()
-        });
+            ..self.entry()
+        };
+        self.progress.add(e);
         let before = self.level;
         let lesson = self.lesson;
-        if lesson.is_some() {
+        if next.is_some() {
             // from here on the history knows the place
             self.prefs.place = None;
             self.save();
+        }
+        if let Some(task) = self.task.take() {
+            self.new_piece();
+            return self.task_done(task);
         }
         self.new_piece();
         let (was, now) = (before as u32, after as u32);
@@ -504,6 +565,7 @@ impl Trainer {
         }
 
         let velocity = match (mode, self.prefs.guide) {
+            (Mode::Read, _) if self.cold.is_some() => 0.0,
             (Mode::Listen, _) | (_, Guide::Full) => 0.8,
             (_, Guide::Quiet) => 0.25,
             _ => 0.0,
@@ -584,7 +646,10 @@ impl Trainer {
     fn finish(&mut self) {
         self.menu = None;
         self.stats = None;
-        if self.prefs.mark && self.read.contains(&true) {
+        if self.cold.is_some() && !self.read.contains(&true) {
+            self.message = "Not one full bar yet. Start: try again".into();
+            self.tries = 0;
+        } else if (self.prefs.mark || self.cold.is_some()) && self.read.contains(&true) {
             self.marking = true;
             self.bar = self.read.iter().position(|&r| r).unwrap_or(0);
         } else {
@@ -619,8 +684,12 @@ impl Trainer {
             Button::Start | Button::Select => {
                 self.marked = true;
                 self.bar = 0;
+                if self.cold.is_some() {
+                    return self.cold_done();
+                }
                 self.ask();
             }
+            Button::B | Button::Menu if self.cold.is_some() => self.message = "Mark the bars, then Start".into(),
             Button::B | Button::Menu => self.marking = false,
             _ => {}
         }
@@ -684,6 +753,7 @@ impl Trainer {
         if self.prefs.free {
             return self.lock_position(d);
         }
+        self.leave();
         let at = self.current_place().moved(d);
         self.go_to(at);
         self.new_piece();
@@ -692,6 +762,7 @@ impl Trainer {
     }
 
     fn lock_position(&mut self, d: i32) {
+        self.leave();
         self.prefs.request.position = Self::step_position(self.prefs.request.position, d);
         self.new_piece();
         self.message = match self.prefs.request.position {
@@ -741,6 +812,9 @@ impl Trainer {
         if self.menu.is_some() {
             return self.menu_input(b);
         }
+        if self.today.row.is_some() {
+            return self.today_input(b);
+        }
         if self.marking && self.run.is_none() {
             return self.mark_input(b);
         }
@@ -762,6 +836,12 @@ impl Trainer {
                     return;
                 }
                 _ if self.marking => return self.stop(),
+                // one try: stopping ends the test
+                Button::Start if self.cold.is_some() => {
+                    self.stop();
+                    return self.finish();
+                }
+                _ if self.cold.is_some() => return,
                 Button::Start | Button::A | Button::B => {
                     self.stop();
                     self.message = if mode == Mode::Read { "Stopped. Select: rate it" } else { "Stopped" }.into();
@@ -771,6 +851,9 @@ impl Trainer {
                 Button::Menu | Button::Fn1 | Button::Fn2 | Button::X => self.stop(),
                 _ => return,
             }
+        }
+        if self.cold.is_some() {
+            return self.cold_input(b);
         }
         match b {
             Button::Start => self.start(Mode::Read),
@@ -791,7 +874,7 @@ impl Trainer {
             Button::L2 => self.change_tempo(-4),
             Button::R2 => self.change_tempo(4),
             Button::Select if self.tries > 0 => self.finish(),
-            Button::Select => self.message = "Read it first with Start, then rate it".into(),
+            Button::Select => self.open_today(),
             Button::Fn1 => self.open_menu(),
             Button::Fn2 => self.open_stats(),
             Button::Menu => {
@@ -821,6 +904,12 @@ impl Trainer {
         if let Some(m) = &self.menu {
             let row = m.row();
             return format!("{}: {}", row.label(), self.value(row));
+        }
+        if let Some(i) = self.today.row.and_then(|r| self.today.items.get(r)) {
+            return format!("{}. A starts it", i.title);
+        }
+        if was.today {
+            return "closed today's list".into();
         }
         if was.menu {
             return "closed the menu".into();
@@ -857,6 +946,7 @@ struct Before {
     rating: bool,
     stats: bool,
     menu: bool,
+    today: bool,
     marking: bool,
     run: bool,
 }
@@ -868,9 +958,9 @@ impl App for Trainer {
             Input::Release(_) => return,
         };
         self.message.clear();
-        let was = Before { rating: self.rating.is_some(), stats: self.stats.is_some(), menu: self.menu.is_some(), marking: self.marking, run: self.run.is_some() };
+        let was = Before { rating: self.rating.is_some(), stats: self.stats.is_some(), menu: self.menu.is_some(), today: self.today.row.is_some(), marking: self.marking, run: self.run.is_some() };
         // in learn mode the first press on Menu only explains it
-        let on_score = !(was.rating || was.stats || was.menu || was.marking);
+        let on_score = !(was.rating || was.stats || was.menu || was.today || was.marking);
         let explained = matches!(self.callout, Some((Button::Menu, _)));
         if !(self.prefs.learn && on_score && b == Button::Menu && !explained) {
             self.handle(b);

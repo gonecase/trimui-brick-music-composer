@@ -274,3 +274,57 @@ fn marking() {
     press(&mut t, Button::A);
     render(&mut t, "marking");
 }
+
+#[test]
+fn today() {
+    for zoom in [100, 160] {
+        let mut t = lesson("2.3", 4, 3);
+        t.prefs.text_zoom = zoom;
+        let now = satb::library::now();
+        // three weeks of reading, bad at dotted rhythms
+        for i in 0..60u64 {
+            let at = sight::course::Place::default().moved(i as i32 % 28);
+            let facts = [("dotted", [4, 3]), ("pos:0", [8, 3]), ("rests", [4, 0]), ("eighths", [6, 1])];
+            t.progress.entries.push(Entry {
+                track: if i % 15 == 14 { "cold" } else { "course" }.into(),
+                time: now - (60 - i) * 30_000,
+                level: 1.0 + i as f32 / 40.0,
+                rating: 3,
+                bars: 8,
+                right: 5 + i as u32 / 20,
+                of: 8,
+                marked: true,
+                facts: facts.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                unit: sight::course::UNITS[at.unit].id.into(),
+                step: at.step as u8 + 1,
+                next_unit: sight::course::UNITS[at.moved(1).unit].id.into(),
+                next_step: at.moved(1).step as u8 + 1,
+                meter: "4/4".into(),
+                tempo: 90,
+                ..Default::default()
+            });
+        }
+        press(&mut t, Button::Select);
+        t.today.items[0].done = true;
+        press(&mut t, Button::Down);
+        render(&mut t, &format!("today_{zoom}"));
+        press(&mut t, Button::B);
+        press(&mut t, Button::Fn2);
+        for i in 0..6 {
+            render(&mut t, &format!("stats{i}_{zoom}"));
+            press(&mut t, Button::Right);
+        }
+        press(&mut t, Button::B);
+        press(&mut t, Button::Fn1);
+        render(&mut t, &format!("home_{zoom}"));
+        press(&mut t, Button::B);
+        for _ in 0..40 {
+            press(&mut t, Button::X);
+            t.message.clear();
+            if t.aimed.is_some() {
+                break;
+            }
+        }
+        render(&mut t, &format!("aimed_{zoom}"));
+    }
+}

@@ -8,6 +8,7 @@ pub mod facts;
 pub mod menu;
 pub mod music;
 pub mod progress;
+pub mod today;
 pub mod view;
 
 pub use app::Trainer;

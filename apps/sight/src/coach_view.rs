@@ -10,13 +10,11 @@ use satb::view::{draw_ui_with_music as text, width_ui_with_music as text_w};
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// Bars you miss, for everything that music can have; worst first.
-#[allow(dead_code)] // called from the progress screen
 pub(crate) fn weak_page(e: &Trainer, c: &mut Canvas, m: &Metrics, area: Area) {
     draw_weak(e.theme(), &e.progress, satb::library::now(), c, m, area);
 }
 
 /// Results of the cold-read test, and when the next one is.
-#[allow(dead_code)]
 pub(crate) fn cold_page(e: &Trainer, c: &mut Canvas, m: &Metrics, area: Area) {
     draw_cold(e.theme(), &e.progress, satb::library::now(), c, m, area);
 }

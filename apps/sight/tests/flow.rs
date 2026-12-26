@@ -5,6 +5,7 @@ use brick_core::{App, Button, Input};
 use sight::app::Mode;
 use sight::course::Place;
 use sight::menu::Row;
+use sight::progress::Entry;
 use sight::Trainer;
 use std::path::PathBuf;
 
@@ -151,8 +152,9 @@ fn positions_have_their_own_level() {
     t.prefs.tab = false;
     // level 6 through the menu: Free practice, Level
     press(&mut t, Button::Fn1);
-    press(&mut t, Button::Down);
-    press(&mut t, Button::Down);
+    while !matches!(t.menu.unwrap().row(), Row::Page(sight::menu::Page::Practice)) {
+        press(&mut t, Button::Down);
+    }
     press(&mut t, Button::A);
     for _ in 0..5 {
         press(&mut t, Button::Right);
@@ -289,6 +291,7 @@ fn the_course_leads_through_its_steps() {
     assert!(t.progress.tracks().is_empty(), "the course does not touch the levels");
     // a setting of free practice switches to it, and back
     press(&mut t, Button::Fn1);
+    press(&mut t, Button::Down); // Mode
     press(&mut t, Button::Right);
     press(&mut t, Button::Fn1);
     assert!(t.lesson.is_none() && t.prefs.free);
@@ -369,7 +372,7 @@ fn suggested_tempo_is_always_in_the_menu() {
     assert_eq!(t.value(Row::Tempo), format!("{} for this music", suggested + 4));
     assert_eq!(t.value(Row::Suggested), suggested.to_string());
     press(&mut t, Button::Fn1);
-    for _ in 0..3 {
+    while !matches!(t.menu.unwrap().row(), Row::Page(sight::menu::Page::Reading)) {
         press(&mut t, Button::Down);
     }
     press(&mut t, Button::A); // Reading
@@ -434,4 +437,87 @@ fn missed_bars_go_to_the_history() {
     assert!(e.marked);
     assert_eq!(e.missed, [1]);
     assert_eq!(e.facts["pos:0"], [7, 1]);
+}
+
+#[test]
+fn today_leads_through_its_list() {
+    let d = dir("today");
+    let (mut t, synth) = trainer(&d);
+    t.prefs.scan = 0;
+    let place = t.lesson;
+    press(&mut t, Button::Select);
+    assert_eq!(t.today.row, Some(0));
+    let n = t.today.items.len();
+    assert!(n >= 2, "{n}");
+    // everything but the drills
+    for _ in 0..n {
+        let Some(i) = t.today.items.iter().position(|i| !i.done && !matches!(i.task, sight::coach::Task::Flash(_))) else { break };
+        t.today.row = Some(i);
+        let task = t.today.items[i].task;
+        press(&mut t, Button::A);
+        assert_eq!(t.task, Some(task));
+        press(&mut t, Button::Start);
+        run_out(&mut t, &synth);
+        press(&mut t, Button::A);
+        assert!(t.today.items[i].done && t.task.is_none());
+        assert_eq!(t.progress.entries.last().unwrap().track, task.track().unwrap());
+    }
+    // only the lesson of the course moved the place
+    t.today.row = None;
+    assert_eq!(t.current_place(), place.unwrap().moved(1));
+    assert!(t.progress.tracks().is_empty());
+}
+
+#[test]
+fn cold_read_has_one_try() {
+    let d = dir("cold");
+    let (mut t, synth) = trainer(&d);
+    t.prefs.scan = 0;
+    let open = |t: &mut Trainer| {
+        press(t, Button::Fn1);
+        while !matches!(t.menu.unwrap().row(), Row::Page(sight::menu::Page::Drills)) {
+            press(t, Button::Down);
+        }
+        press(t, Button::A);
+        while t.menu.unwrap().row() != Row::Cold {
+            press(t, Button::Down);
+        }
+        press(t, Button::A);
+    };
+    open(&mut t);
+    assert!(t.cold.is_none() && t.menu.is_some(), "read a few pieces first");
+    press(&mut t, Button::Fn1);
+    for _ in 0..12 {
+        t.progress.add(Entry { track: "course".into(), unit: "1.1".into(), step: 4, next_unit: "1.1".into(), next_step: 5, rating: 3, bars: 8, time: 1_700_000_000, ..Default::default() });
+    }
+    let place = t.current_place();
+    open(&mut t);
+    assert!(t.cold.is_some() && t.menu.is_none());
+    let piece = t.piece.clone();
+    for b in [Button::A, Button::X, Button::R1, Button::R2, Button::Right] {
+        press(&mut t, b);
+        assert!(t.run.is_none() && t.piece == piece, "{b:?} does nothing");
+    }
+    press(&mut t, Button::Start);
+    let (_, peak) = run_out(&mut t, &synth);
+    assert!(peak > 0.0, "the click is heard");
+    assert!(t.marking, "always marked");
+    press(&mut t, Button::B);
+    assert!(t.marking);
+    press(&mut t, Button::A);
+    press(&mut t, Button::Start);
+    let e = t.progress.entries.last().unwrap();
+    assert_eq!((e.track.as_str(), e.of - e.right), ("cold", 1));
+    assert!(t.cold.is_none() && t.stats.is_some() && t.rating.is_none());
+    press(&mut t, Button::B);
+    assert_eq!(t.current_place(), place);
+    // started and left before a bar was read: nothing is counted
+    let n = t.progress.entries.len();
+    open(&mut t);
+    press(&mut t, Button::Start);
+    press(&mut t, Button::Start);
+    assert!(t.cold.is_some() && t.run.is_none() && !t.marking);
+    press(&mut t, Button::B);
+    assert!(t.cold.is_none());
+    assert_eq!(t.progress.entries.len(), n);
 }

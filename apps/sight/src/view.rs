@@ -5,6 +5,7 @@
 //! an 8 below), as usual for guitar.
 
 use crate::app::{key_at, place_name, Mode, Trainer};
+use crate::coach;
 use crate::course::{self, STEPS, UNITS};
 use crate::menu::{Page, Row};
 use crate::music::{position_name, Note, Piece, Signs};
@@ -301,6 +302,9 @@ pub fn draw(e: &mut Trainer, c: &mut Canvas) {
     }
     if e.stats.is_some() {
         draw_stats(e, c, &m);
+    }
+    if e.today.row.is_some() {
+        crate::today::draw(e, c, &m);
     }
     if e.rating.is_some() {
         draw_rating(e, c, &m);
@@ -703,15 +707,16 @@ fn items(c: &mut Canvas, m: &Metrics, y: f32, sep: Rgb, list: &[(String, Rgb, bo
     }
 }
 
-fn draw_header(e: &Trainer, c: &mut Canvas, m: &Metrics, bar: usize) {
+pub(crate) fn draw_header(e: &Trainer, c: &mut Canvas, m: &Metrics, bar: usize) {
     let t = e.theme();
     c.rect(0.0, 0.0, W, m.header_h, t.panel);
     let dotted = if e.piece.meter.compound() { "." } else { "" };
     let mut place = place_name(e.piece.bars[bar].position);
-    if e.lesson.is_none() && e.prefs.request.position.is_some() {
+    if e.lesson.is_none() && e.task.is_none() && e.cold.is_none() && e.prefs.request.position.is_some() {
         place += " (locked)";
     }
     let mut list = match e.lesson {
+        _ if crate::today::title(e).is_some() => vec![(crate::today::title(e).unwrap_or_default(), t.ink, true)],
         Some(at) => vec![(format!("{} {}", UNITS[at.unit].id, at.step().name()), t.ink, true)],
         None => vec![(format!("Level {}", e.level as u32), t.ink, true)],
     };
@@ -768,8 +773,17 @@ fn draw_status(e: &Trainer, c: &mut Canvas, m: &Metrics, bar: usize) {
         ],
         _ if !e.message.is_empty() => vec![(e.message.clone(), t.accent, false)],
         _ => {
-            let mut l = vec![place, hint("Start read"), hint("A listen"), hint("X new music"), hint("Y tab")];
-            l.push(hint(if e.tries > 0 { "Select rate" } else { "FN1 menu" }));
+            let mut l = vec![place];
+            if e.cold.is_some() {
+                l.extend([hint("one try, no listening"), hint("Start begin"), hint("B leave")]);
+                return items(c, m, y, t.line, &l);
+            }
+            if let Some(tag) = e.aimed {
+                l.push((coach::more(tag), t.voices[3], false));
+            }
+            l.extend([hint("Start read"), hint("A listen"), hint("X new music")]);
+            l.push(hint(if e.tries > 0 { "Select rate" } else { "Select today" }));
+            l.push(hint("FN1 menu"));
             l
         }
     };
@@ -890,7 +904,7 @@ const CONTROLS: [(&str, &str, &str); 14] = [
     ("A", "listen / stop", "L"),
     ("X", "new music, also while you look it over", "I"),
     ("Y", "show / hide the tab", "J"),
-    ("Select", "say how it was", "Shift"),
+    ("Select", "today's practice / say how it was", "Shift"),
     ("B", "back to the first bar", "K"),
     ("Left / Right", "previous / next bar", "arrows"),
     ("Up / Down", "previous / next line", "arrows"),
@@ -935,8 +949,7 @@ fn draw_rating(e: &Trainer, c: &mut Canvas, m: &Metrics) {
             select_bar(c, t, m, area.0, w, y);
         }
         c.draw_text(ui(), m.px, area.0 + 44.0, y, if i == sel { t.ink } else { t.dim }, name);
-        if let Some(at) = e.lesson {
-            let to = at.after(i as u8 + 1, course::easy_run(&e.progress));
+        if let (Some(at), Some(to)) = (e.lesson, e.next_place_after(i as u8 + 1)) {
             let what = if to == at {
                 "once more".to_string()
             } else if to.unit != at.unit {
@@ -954,7 +967,8 @@ fn draw_rating(e: &Trainer, c: &mut Canvas, m: &Metrics) {
     text(c, area.0 + 28.0, y, px, t.dim, s);
 }
 
-pub const STATS_PAGES: usize = 4;
+pub const STATS_PAGES: usize = 6;
+pub(crate) const COLD_PAGE: usize = 3;
 
 fn hours(seconds: u32) -> String {
     match seconds / 60 {
@@ -975,12 +989,18 @@ fn draw_stats(e: &Trainer, c: &mut Canvas, m: &Metrics) {
     let Some(page) = e.stats else { return };
     let t = e.theme();
     let (x, _, w, _) = m.dialog();
-    let title = ["Course", "Progress", "Free practice levels", "Last pieces"][page.min(3)];
+    let title = ["Course", "Progress", "What is hard for you", "Cold reads", "Free practice levels", "Last pieces"][page.min(5)];
     let (top, bottom) = dialog(c, t, m, m.dialog(), title, &format!("\u{2039} {} of {STATS_PAGES} \u{203A}  B close", page + 1));
     let (l, r) = (x + 28.0, x + w - 28.0);
     let p = &e.progress;
     if page == 0 {
         return stats_course(e, c, m, (l, top, r, bottom));
+    }
+    if page == 2 {
+        return crate::coach_view::weak_page(e, c, m, (l, top, r, bottom));
+    }
+    if page == COLD_PAGE {
+        return crate::coach_view::cold_page(e, c, m, (l, top, r, bottom));
     }
     if p.pieces().next().is_none() {
         text(c, l, top, m.px, t.ink, "Nothing here yet.");
@@ -991,7 +1011,7 @@ fn draw_stats(e: &Trainer, c: &mut Canvas, m: &Metrics) {
     }
     match page {
         1 => stats_overview(e, c, m, (l, top, r, bottom)),
-        2 => stats_tracks(e, c, m, (l, top, r, bottom)),
+        4 => stats_tracks(e, c, m, (l, top, r, bottom)),
         _ => stats_list(e, c, m, (l, top, r, bottom)),
     }
 }
@@ -1002,14 +1022,16 @@ pub(crate) type Area = (f32, f32, f32, f32);
 fn stats_course(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom): Area) {
     let t = e.theme();
     let (done, finished, here) = (course::done(&e.progress), course::finished(&e.progress), e.current_place());
+    let fluent = coach::fluent(&e.progress);
     let foot = bottom - m.line_h;
     let s = format!(
-        "{} {}: {}. {} of {} units done",
+        "{} {}: {}. {} of {} units done, {} fluent",
         UNITS[here.unit].id,
         here.step().name(),
         UNITS[here.unit].title(),
         finished.iter().filter(|&&x| x).count(),
-        UNITS.len()
+        UNITS.len(),
+        fluent.iter().filter(|&&x| x).count()
     );
     let px = fit(c, m.px, r - l, &s);
     text(c, l, foot, px, t.ink, &s);
@@ -1031,6 +1053,10 @@ fn stats_course(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom): A
             let s = format!("{key} {place}");
             let px = fit(c, (bh * 0.42).min(m.px), bw - 14.0, &s);
             text(c, x + 7.0, y + bh * 0.06, px, if finished[u] || u == here.unit { t.ink } else { t.dim }, &s);
+            if fluent[u] {
+                // read at the target tempo
+                c.rect(x, y, 5.0, bh, t.voices[1]);
+            }
             for (k, &read) in done[u].iter().enumerate() {
                 let (dx, dy) = (x + 14.0 + k as f32 * (bw - 28.0) / 4.0, y + bh * 0.77);
                 let now = u == here.unit && k == here.step;
@@ -1067,7 +1093,7 @@ fn stats_overview(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom):
     let half = (bottom - y0) * 0.55;
     c.draw_text(ui(), m.px, l, y0, t.ink, "Level in free practice");
     let line: Vec<f32> = {
-        let v: Vec<f32> = p.pieces().filter(|e| e.track != course::TRACK).map(|e| e.after).collect();
+        let v: Vec<f32> = p.pieces().filter(|e| crate::progress::is_free(&e.track)).map(|e| e.after).collect();
         v[v.len().saturating_sub(60)..].to_vec()
     };
     let low = (line.iter().copied().fold(f32::MAX, f32::min) - 1.0).floor().max(0.0);
@@ -1156,6 +1182,12 @@ fn stats_list(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom): Are
         let what = match (x.track == course::TRACK, STEPS.get((x.step as usize).wrapping_sub(1))) {
             (true, Some(crate::music::Step::Rhythm)) => format!("{} Rhythm, {}, {} bpm", x.unit, x.meter, x.tempo),
             (true, Some(s)) => format!("{} {}, {key}, {}, {} bpm", x.unit, s.name(), x.meter, x.tempo),
+            _ if x.track == coach::COLD => format!("Cold read, {} of {} bars, {key}, {}", x.right, x.of, x.meter),
+            _ if x.track == coach::WEAK => format!("Weak spot, {key}, {}, {} bpm", x.meter, x.tempo),
+            _ if x.track == coach::REVIEW || x.track == coach::EASY => {
+                let step = STEPS.get((x.step as usize).wrapping_sub(1)).map_or("", |s| s.name());
+                format!("{} {} {step}, {key}, {}", if x.track == coach::EASY { "Easy" } else { "Review" }, x.unit, x.meter)
+            }
             _ => format!("Level {}, {key}, {}, {} bpm", x.level as u32, x.meter, x.tempo),
         };
         let x0 = l + m.px * 3.6;
