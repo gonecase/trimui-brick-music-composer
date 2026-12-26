@@ -124,7 +124,7 @@ fn fewer_clicks_know_the_bar() {
     use metronome::sounds::Sound;
     let clicks = |beats: u32, keep: Keep| -> Vec<f64> {
         let mut p = metronome::phrase::Phrase::default();
-        (p.beats, p.sound) = (beats, Sound::Wood);
+        (p.beats, p.sound) = (beats, Some(Sound::Wood));
         let practice = metronome::practice::Practice { keep, ..Default::default() };
         let q = practice.apply(&p.program(Sound::Click), Sound::Click);
         assert_eq!(q.segments[0].hits.iter().filter(|h| h.written).count(), p.notes.len());
@@ -182,31 +182,22 @@ fn a_song_never_starts_a_whole_cycle_away() {
 }
 
 #[test]
-fn a_voice_says_one_e_and_a() {
-    use metronome::sounds::{Bank, Sound};
-    use metronome::words::word;
-    let (mut a, e) = app();
-    // every word is a tone of its own length
-    let blip = |ms: usize| std::sync::Arc::from((0..ms * 48).map(|i| (i as f32 * 0.1).sin() * 0.3).collect::<Vec<f32>>());
-    let mut bank = Bank::new();
-    bank.words = (1..=21).map(|w| (w, blip(60))).collect();
-    e.lock().unwrap().bank = bank;
-    assert!(word("a") <= 21);
-    a.prefs.sound = Sound::Count;
-    let starts = |a: &mut metronome::App, bpm| {
-        a.set_bpm(bpm);
-        press(a, &[Start]);
-        let mut n = 0;
-        // each beat is cut into 20 parts
-        let part = 60.0 / bpm as f32 / 20.0;
-        let mut before = 0.0;
-        for _ in 0..80 {
-            let peak = run(a, &e, part);
-            n += (peak > 0.05 && before <= 0.05) as u32;
-            before = peak;
-        }
-        press(a, &[Start]);
-        n
+fn a_voice_counts_only_what_is_played() {
+    use metronome::page::Feature;
+    use metronome::phrase::{note::beat, Phrase};
+    use metronome::sounds::Sound;
+    use metronome::words::name;
+    let said = |p: &metronome::program::Program, sound| {
+        p.segments[0].hits.iter().filter(|h| h.sound == sound).map(|h| name(h.word)).collect::<Vec<_>>().join(" ")
     };
-    assert_eq!([60, 120, 220].map(|bpm| starts(&mut a, bpm)), [16, 8, 4]);
+    // eighth and two sixteenths; two sixteenths and eighth; two eighths; quarter
+    let mut p = Phrase::default();
+    p.notes = [3, 4, 1, 0].into_iter().flat_map(beat).collect();
+    let q = p.program(Sound::Count);
+    assert_eq!(said(&q, Sound::Count), "one and a two e and three and four");
+    // the beats click under it, they do not speak
+    assert_eq!(q.segments[0].hits.iter().filter(|h| h.sound == Sound::Click).count(), 4);
+    assert_eq!(p.program(Sound::Click).segments[0].hits.iter().filter(|h| h.sound == Sound::Wood).count(), 9);
+    p.sound = Some(Sound::Wood);
+    assert_eq!(said(&p.program(Sound::Count), Sound::Count), "one two three four");
 }

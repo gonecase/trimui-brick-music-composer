@@ -244,12 +244,12 @@ fn words_follow_the_notes() {
     p.notes = [2, 3, 8, 0].into_iter().flat_map(beat).collect();
     let said = |p: &Phrase| {
         let q = p.program(Sound::Click);
-        let words: Vec<_> = q.segments[0].hits.iter().filter(|h| h.sound == p.sound).map(|h| metronome::words::name(h.word)).collect();
+        let words: Vec<_> = q.segments[0].hits.iter().filter(|h| Some(h.sound) == p.sound).map(|h| metronome::words::name(h.word)).collect();
         words.join(" ")
     };
-    p.sound = Sound::Count;
+    p.sound = Some(Sound::Count);
     assert_eq!(said(&p), "one e and a two and a three trip let four");
-    p.sound = Sound::Konnakol;
+    p.sound = Some(Sound::Konnakol);
     assert_eq!(said(&p), "tha ka dhi mi tha ki ta tha ki ta tha");
 }
 

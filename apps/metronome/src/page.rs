@@ -89,7 +89,8 @@ pub trait Feature: Page {
         None
     }
     /// A sound to hear right after a button or a change, such as a new note; not while it plays.
-    fn preview(&mut self) -> Option<Hit> {
+    /// `main` is the click sound the user likes.
+    fn preview(&mut self, _main: Sound) -> Option<Hit> {
         None
     }
 }

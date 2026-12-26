@@ -54,7 +54,8 @@ pub struct Phrase {
     pub level: u32,
     /// Which of the nine base rhythms to use.
     pub nine: [bool; 9],
-    pub sound: Sound,
+    /// None: a voice if that is the main sound, else a woodblock.
+    pub sound: Option<Sound>,
     /// Percent.
     #[serde(deserialize_with = "within::<_, 0, 150>")]
     pub volume: u32,
@@ -83,7 +84,7 @@ impl Default for Phrase {
             bars: 2,
             level: 3,
             nine: generate::pool(3),
-            sound: Sound::Wood,
+            sound: None,
             volume: 100,
             click: 50,
             read: 0,
@@ -163,10 +164,10 @@ impl Phrase {
     }
 
     /// The word for note `i`: its place in the beat, or its number among the notes of the beat.
-    fn word(&self, i: usize) -> u8 {
+    fn word(&self, i: usize, sound: Sound) -> u8 {
         let at = self.onset(i);
         let place = at % BEAT;
-        if self.sound == Sound::Konnakol {
+        if sound == Sound::Konnakol {
             let (mut t, mut before, mut all) = (0, 0, 0);
             for (k, n) in self.notes.iter().enumerate() {
                 if t / BEAT == at / BEAT && self.strikes(k) {
@@ -175,12 +176,12 @@ impl Phrase {
                 }
                 t += n.ticks();
             }
-            return words::said(self.sound, 0, before, all.max(1));
+            return words::said(sound, 0, before, all.max(1));
         }
         let beat = (at / BEAT % self.beats) as usize;
         // sixteenths, eighth triplets, or sixteenth triplets
         let Some(div) = [4, 3, 6].into_iter().find(|d| place.is_multiple_of(BEAT / d)) else { return 0 };
-        words::said(self.sound, beat, (place / (BEAT / div)) as usize, div as usize)
+        words::said(sound, beat, (place / (BEAT / div)) as usize, div as usize)
     }
 
     /// Note `i` sounds, and is not held from the one before it.
@@ -188,18 +189,23 @@ impl Phrase {
         self.notes[i].level.is_some() && !(i > 0 && self.notes[i - 1].tie && self.notes[i - 1].level.is_some())
     }
 
-    fn hit(&self, i: usize, at: f64) -> Hit {
+    /// Sound of the rhythm, when the click has the sound `main`.
+    fn own_sound(&self, main: Sound) -> Sound {
+        self.sound.unwrap_or(if main.speaks() { main } else { Sound::Wood })
+    }
+
+    fn hit(&self, i: usize, at: f64, sound: Sound) -> Hit {
         let level = self.notes[i].level.unwrap_or_default();
-        Hit { gain: self.volume as f32 / 100.0, word: self.word(i), written: true, ..Hit::new(at, self.sound, level) }
+        Hit { gain: self.volume as f32 / 100.0, word: self.word(i, sound), written: true, ..Hit::new(at, sound, level) }
     }
 
     /// Hits of the phrase by beat, each with its place in the beat.
-    fn hits(&self) -> Vec<Vec<Hit>> {
+    fn hits(&self, sound: Sound) -> Vec<Vec<Hit>> {
         let mut out = vec![Vec::new(); self.loop_beats() as usize];
         let mut t = 0;
         for (i, n) in self.notes.iter().enumerate() {
             if self.strikes(i) {
-                out[(t / BEAT) as usize].push(self.hit(i, (t % BEAT) as f64 / BEAT as f64));
+                out[(t / BEAT) as usize].push(self.hit(i, (t % BEAT) as f64 / BEAT as f64, sound));
             }
             t += n.ticks();
         }
@@ -248,7 +254,7 @@ impl Phrase {
                 let on = self.nine.iter().filter(|on| **on).count();
                 Line::press("Rhythms to use", format!("{on} of 9"), "Turn each of the nine base rhythms on or off")
             }
-            Row::Sound => Line::change("Its sound", self.sound.name(), "Of the rhythm; the click keeps its own"),
+            Row::Sound => Line::change("Its sound", self.sound.map_or("automatic", Sound::name), "Automatic: a voice says the rhythm if you chose one as the sound"),
             Row::Volume => Line::change("Its volume", percent(self.volume), "Of the rhythm"),
             Row::Click => Line::change("Click on beats", percent(self.click), "How loud the plain click is under the rhythm"),
             Row::Read => {
@@ -322,7 +328,8 @@ impl Page for Phrase {
                 self.nine = generate::pool(self.level);
             }
             Row::Sound => {
-                self.sound = step(&Sound::ALL, self.sound, d);
+                let all: Vec<_> = std::iter::once(None).chain(Sound::ALL.map(Some)).collect();
+                self.sound = step(&all, self.sound, d);
                 self.edit.hear = true;
             }
             Row::Volume => {
@@ -365,10 +372,13 @@ impl Feature for Phrase {
     }
 
     fn program(&self, sound: Sound) -> Program {
-        let hits = self.hits();
+        let own = self.own_sound(sound);
+        let hits = self.hits(own);
+        // two voices at once cannot be understood: the rhythm speaks, the beats click
+        let sound = if own.speaks() && sound.speaks() { Sound::Click } else { sound };
         let route = self.route();
         // a cue must not sound like the rhythm
-        let bell = if self.sound == Sound::Beep { Sound::Claves } else { Sound::Beep };
+        let bell = if own == Sound::Beep { Sound::Claves } else { Sound::Beep };
         let mut segments = Vec::new();
         for reading in (0..self.read).map(|_| true).chain([false]) {
             for (i, s) in route.iter().enumerate() {
@@ -436,9 +446,9 @@ impl Feature for Phrase {
         Some(s.replace(" . ", "  \u{00B7}  "))
     }
 
-    fn preview(&mut self) -> Option<Hit> {
+    fn preview(&mut self, main: Sound) -> Option<Hit> {
         let i = self.edit.cursor;
         let hear = std::mem::take(&mut self.edit.hear) && self.notes.get(i).is_some_and(|n| n.level.is_some());
-        hear.then(|| self.hit(i, 0.0))
+        hear.then(|| self.hit(i, 0.0, self.own_sound(main)))
     }
 }
