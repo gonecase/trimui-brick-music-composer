@@ -47,7 +47,7 @@ pub fn draw(app: &App, c: &mut Canvas) {
             // a slow or fast stretch counts only while it plays
             let bpm = if s.playing { s.bpm.round() as u32 } else { app.bpm };
             let w = c.draw_text(ui_bold(), big, 28.0, top + 10.0, t.ink, &bpm.to_string());
-            text(c, 28.0 + w + 16.0, top + 10.0 + (big - look.px) * 0.8, look.px, t.dim, sight::view::tempo_word(app.bpm));
+            text(c, 28.0 + w + 16.0, top + 10.0 + (big - look.px) * 0.8, look.px, t.dim, sight::view::tempo_word(bpm));
             state(c, &look, &now, W - 28.0, top + 10.0 + (big - look.px) * 0.8, Align::Right);
             let y = top + big + 28.0;
             f.draw(c, (24.0, y, W - 48.0, bottom - y - 8.0), &look, &now);

@@ -40,6 +40,8 @@ for app in $APPS; do
     cp assets/fonts/AtkinsonHyperlegible-OFL.txt assets/fonts/Bravura-LICENSE.txt "$DIR/"
     # the metronome plays no guitar
     [ "$app" = metronome ] || cp assets/instruments/nylon.pack assets/instruments/nylon-guitar-credits.txt "$DIR/"
+    # recordings of a tanpura and of a counting voice, if there are any
+    if [ "$app" = metronome ] && [ -d assets/metronome ]; then cp -R assets/metronome "$DIR/sounds"; fi
     chmod 755 "$DIR/launch.sh" "$DIR/$app"
     (cd dist/stock && zip -qrX "../$NAME-stock.zip" "Apps/$NAME")
     unzip -l "dist/$NAME-stock.zip"
