@@ -1326,7 +1326,13 @@ pub fn generate(level: u32, req: &Request, rng: &mut Rng) -> Piece {
     let style = req.style.unwrap_or_else(|| choose_style(level, meter, texture, false, rng));
     match style {
         Style::Study if texture != Texture::Bass => texture = Texture::Single,
-        Style::Chorale if texture != Texture::Bass => texture = Texture::Chords,
+        Style::Chorale => {
+            // chords on all strings, also instead of a second voice
+            if texture == Texture::Bass {
+                strings = (0, 5);
+            }
+            texture = Texture::Chords;
+        }
         _ => {}
     }
     let extras = Extras {

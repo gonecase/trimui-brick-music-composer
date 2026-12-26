@@ -515,8 +515,9 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
         if p.marks.rit == Some(p.bars[b].start) {
             words.push(("rit.".into(), t.ink));
         }
-        // you can also come here from the end of the repeat
-        let from = p.marks.sections.iter().find(|s| s.start == b).map(|s| p.bars[s.end - 1]);
+        // you can also come here from the end of the repeat; a pickup has named the position already
+        let named = b == 1 && p.pickup && p.bars[0].position == p.bars[1].position;
+        let from = p.marks.sections.iter().find(|s| s.start == b && !named).map(|s| p.bars[s.end - 1]);
         if !p.rhythm && (b == 0 || prev.into_iter().chain(from).any(|q| q.position != p.bars[b].position)) {
             // where words crowd each other, the number is enough
             let next_moves = b + 1 < p.bars.len() && p.bars[b + 1].position != p.bars[b].position;
@@ -608,6 +609,7 @@ fn draw_bar(f: &Frame, c: &mut Canvas, line: &Line, b: usize, bottom: f32, bass:
         let (i, j) = (g.from, g.to);
         let (n, group) = (&notes[i], &notes[i..j]);
         let stem_up = g.up;
+        let above = marks::tie_above(p, &g, bass);
         let half = HEAD_W * sp / 2.0;
         let stem_x = |k: usize| x(i + k) + if stem_up { half - STEM_T * sp / 2.0 } else { STEM_T * sp / 2.0 - half };
         // where stems start
@@ -616,11 +618,11 @@ fn draw_bar(f: &Frame, c: &mut Canvas, line: &Line, b: usize, bottom: f32, bass:
 
         for (k, n) in group.iter().enumerate() {
             // the sign of the bass stands left of the one of the melody
-            let above = if bass { p.notes.binary_search_by_key(&n.start, |n| n.start).ok() } else { None };
-            let beside = above.is_some_and(|m| f.signs.0[m].iter().any(Option::is_some) && signs_meet(&p.notes[m], n));
+            let upper = if bass { p.notes.binary_search_by_key(&n.start, |n| n.start).ok() } else { None };
+            let beside = upper.is_some_and(|m| f.signs.0[m].iter().any(Option::is_some) && signs_meet(&p.notes[m], n));
             draw_heads(f, c, n, &signs[offset + i + k], (x(i + k), if beside { 1.05 * sp } else { 0.0 }), &y, stem_up);
             if n.tied {
-                draw_tie(f, c, line, voice[offset + i + k - 1].start, n, &y, !stem_up);
+                draw_tie(f, c, line, voice[offset + i + k - 1].start, n, &y, above);
             }
         }
         // a note held into the next line: half a tie to the edge
@@ -629,7 +631,7 @@ fn draw_bar(f: &Frame, c: &mut Canvas, line: &Line, b: usize, bottom: f32, bass:
             let edge = *line.bars.last().unwrap();
             for q in &notes[j - 1].pitches {
                 let from = x(j - 1) + half;
-                arc(c, sp, from, edge.max(from + 1.1 * sp), y(q.step), !stem_up, t.ink);
+                arc(c, sp, from, edge.max(from + 1.1 * sp), y(q.step), above, t.ink);
             }
         }
 

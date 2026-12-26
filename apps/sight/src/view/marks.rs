@@ -124,6 +124,11 @@ fn loud_sign(l: Loud) -> char {
     }
 }
 
+/// Ties lie on the side of the heads; with two voices, away from the other voice.
+pub(super) fn tie_above(p: &Piece, g: &Group, bass: bool) -> bool {
+    if p.bass.is_empty() { !g.up } else { !bass }
+}
+
 /// What the notes, stems, signs and rests of a voice cover.
 #[allow(clippy::too_many_arguments)]
 fn ink(p: &Piece, sp: f32, line: &Line, signs: &Signs, b: usize, bottom: f32, bass: bool, out: &mut Vec<Ink>) {
@@ -159,9 +164,10 @@ fn ink(p: &Piece, sp: f32, line: &Line, signs: &Signs, b: usize, bottom: f32, ba
                 out.push([x(i) + half - 0.1 * sp, x(i) + half + 0.1 * sp + flag, tip.min(edge), tip.max(edge)]);
             }
             if tied(i) || tied(i + 1) {
-                // room for the tie, on the side of the heads
-                let q = y(if g.up { n.pitches.last() } else { n.pitches.first() }.map_or(0, |q| q.step));
-                let (a, z) = if g.up { (q, q + 1.6 * sp) } else { (q - 1.6 * sp, q) };
+                // room for the tie
+                let above = tie_above(p, &g, bass);
+                let q = y(if above { n.pitches.first() } else { n.pitches.last() }.map_or(0, |q| q.step));
+                let (a, z) = if above { (q - 1.6 * sp, q) } else { (q, q + 1.6 * sp) };
                 let (left, right) = (if tied(i) { 2.0 } else { 0.0 }, if tied(i + 1) { 2.0 } else { 0.0 });
                 out.push([x(i) - left * sp, x(i) + right * sp, a, z]);
             }
