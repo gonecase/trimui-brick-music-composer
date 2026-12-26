@@ -88,7 +88,7 @@ fn footer(app: &App, c: &mut Canvas, look: &Look, playing: bool) {
     } else if let Some(h) = own {
         (h, t.dim)
     } else {
-        let go = if playing { "stop" } else { "start" };
+        let go = if playing { "stop" } else { "play" };
         (format!("Start {go}  \u{00B7}  Up/Down tempo  \u{00B7}  A tap  \u{00B7}  FN2 drone  \u{00B7}  FN1 menu"), t.dim)
     };
     let px = fit(c, look.px, W - 48.0, &line);
