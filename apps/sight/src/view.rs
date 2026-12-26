@@ -169,10 +169,19 @@ fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
     lines
 }
 
+/// What is needed to draw notation; knows nothing of the trainer.
 struct Frame<'a> {
-    e: &'a Trainer,
+    p: &'a Piece,
     t: &'static Theme,
-    m: Metrics,
+    /// Size and line height of text.
+    px: f32,
+    line_h: f32,
+    /// Bars whose notes are not shown, and bars marked as missed.
+    hidden: Vec<bool>,
+    missed: &'a [bool],
+    /// Something plays, and a line moves with it.
+    running: bool,
+    playhead: bool,
     sp: f32,
     /// Bottom staff line, below the top of a line's block.
     staff: f32,
@@ -186,30 +195,62 @@ fn written(step: i32) -> i32 {
     step + 7
 }
 
-pub fn draw(e: &mut Trainer, c: &mut Canvas) {
-    let m = Metrics::new(e);
-    let shown = if e.tab { 1 } else { e.prefs.lines as usize };
+/// How to show a piece.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    /// Lines on screen, and most bars on a line.
+    pub lines: usize,
+    pub line_bars: usize,
+    pub tab: bool,
+    /// Percent.
+    pub zoom: u32,
+}
 
-    // size: as large as the highest and lowest note allow
-    let steps = || e.piece.all().flat_map(|n| &n.pitches).map(|p| written(p.step));
+/// Staff space, staff bottom and tab (see `Frame`) for lines that are `block` high.
+fn size(p: &Piece, look: Look, block: f32, line_h: f32) -> (f32, f32, Option<(f32, f32)>) {
+    let shown = look.lines;
+    let zoom = look.zoom as f32 / 100.0;
+    // as large as the highest and lowest note allow
+    let steps = || p.all().flat_map(|n| &n.pitches).map(|p| written(p.step));
     // with a bass, the stems of the melody always go up and need room above it
-    let up = (steps().max().unwrap_or(10) - 10).max(3) as f32 / 2.0 + if e.piece.bass.is_empty() { 1.0 } else { 3.2 };
-    let down = (BOTTOM - steps().min().unwrap_or(BOTTOM)).max(3) as f32 / 2.0 + if e.piece.bass.is_empty() { 1.2 } else { 3.0 };
-    let block = (m.score_y - m.header_h - 6.0) / shown as f32;
-    let label = m.line_h * 0.9;
-    let mut sp = if shown == 1 { 28.0 } else { 21.0 } * e.prefs.notation_zoom as f32 / 100.0;
+    let up = (steps().max().unwrap_or(10) - 10).max(3) as f32 / 2.0 + if p.bass.is_empty() { 1.0 } else { 3.2 };
+    let down = (BOTTOM - steps().min().unwrap_or(BOTTOM)).max(3) as f32 / 2.0 + if p.bass.is_empty() { 1.2 } else { 3.0 };
+    let label = line_h * 0.9;
+    let mut sp = if shown == 1 { 28.0 } else { 21.0 } * zoom;
     let gap = 23.0f32;
-    let tab_h = if e.tab { gap * 6.4 } else { 0.0 };
+    let tab_h = if look.tab { gap * 6.4 } else { 0.0 };
     sp = sp.min((block - label - tab_h) / (4.0 + up + down));
     // busy music gets smaller, so that three or four bars are in sight
-    let wanted = (4 / shown).min(e.prefs.line_bars as usize).min(3);
-    let least = if shown == 1 { 19.0 } else { 15.0 } * e.prefs.notation_zoom as f32 / 100.0;
-    while sp > least && layout(&e.piece, sp, e.prefs.line_bars as usize).iter().rev().skip(1).any(|l| l.bars.len() <= wanted) {
+    let wanted = (4 / shown).min(look.line_bars).min(3);
+    let least = if shown == 1 { 19.0 } else { 15.0 } * zoom;
+    while sp > least && layout(p, sp, look.line_bars).iter().rev().skip(1).any(|l| l.bars.len() <= wanted) {
         sp *= 0.95;
     }
     let free = (block - label - tab_h - sp * (4.0 + up + down)).max(0.0);
     let staff = label + free * 0.45 + sp * (4.0 + up);
-    let tab = e.tab.then_some((staff + down * sp + free * 0.3 + gap * 0.6, gap));
+    (sp, staff, look.tab.then_some((staff + down * sp + free * 0.3 + gap * 0.6, gap)))
+}
+
+/// Draw the start of a piece between two heights, with nothing around it. For drills.
+pub fn draw_music(c: &mut Canvas, p: &Piece, t: &'static Theme, (top, bottom): (f32, f32), px: f32, look: Look) {
+    let look = Look { lines: look.lines.max(1), ..look };
+    let block = (bottom - top) / look.lines as f32;
+    let line_h = (px * 1.43).round();
+    let (sp, staff, tab) = size(p, look, block, line_h);
+    let hidden = vec![false; p.bars.len()];
+    let f = Frame { p, t, px, line_h, hidden, missed: &[], running: false, playhead: false, sp, staff, tab, signs: p.accidentals() };
+    let lines = layout(p, sp, look.line_bars);
+    for (i, line) in lines.iter().take(look.lines).enumerate() {
+        draw_line(&f, c, line, top + i as f32 * block, i + 1 == lines.len(), None);
+    }
+}
+
+pub fn draw(e: &mut Trainer, c: &mut Canvas) {
+    let m = Metrics::new(e);
+    let shown = if e.tab { 1 } else { e.prefs.lines as usize };
+    let look = Look { lines: shown, line_bars: e.prefs.line_bars as usize, tab: e.tab, zoom: e.prefs.notation_zoom };
+    let block = (m.score_y - m.header_h - 6.0) / shown as f32;
+    let (sp, staff, tab) = size(&e.piece, look, block, m.line_h);
 
     let lines = layout(&e.piece, sp, e.prefs.line_bars as usize);
     let here = e.here();
@@ -230,27 +271,41 @@ pub fn draw(e: &mut Trainer, c: &mut Canvas) {
         e.scrolling = true;
     }
 
-    let f = Frame { t: e.theme(), m, sp, staff, tab, signs: e.piece.accidentals(), e };
+    let e = &*e;
+    let f = Frame {
+        p: &e.piece,
+        t: e.theme(),
+        px: m.px,
+        line_h: m.line_h,
+        hidden: (0..e.piece.bars.len()).map(|b| e.hidden(b)).collect(),
+        missed: &e.missed,
+        running: e.run.is_some(),
+        playhead: e.prefs.playhead,
+        sp,
+        staff,
+        tab,
+        signs: e.piece.accidentals(),
+    };
     c.clear(f.t.bg);
-    let first = f.e.scroll.floor() as usize;
+    let first = e.scroll.floor() as usize;
     for (i, line) in lines.iter().enumerate().skip(first).take(shown + 1) {
-        let y = m.header_h + 6.0 + (i as f32 - f.e.scroll) * block;
+        let y = m.header_h + 6.0 + (i as f32 - e.scroll) * block;
         if y < m.score_y {
             draw_line(&f, c, line, y, lines.get(i + 1).is_none(), (i == now).then_some(here));
         }
     }
-    draw_header(&f, c, bar);
-    draw_status(&f, c, bar);
-    if f.e.menu.is_some() {
-        draw_menu(f.e, c, &m);
+    draw_header(e, c, &m, bar);
+    draw_status(e, c, &m, bar);
+    if e.menu.is_some() {
+        draw_menu(e, c, &m);
     }
-    if f.e.stats.is_some() {
-        draw_stats(f.e, c, &m);
+    if e.stats.is_some() {
+        draw_stats(e, c, &m);
     }
-    if f.e.rating.is_some() {
-        draw_rating(f.e, c, &m);
+    if e.rating.is_some() {
+        draw_rating(e, c, &m);
     }
-    draw_learn(f.e, c, &m);
+    draw_learn(e, c, &m);
 }
 
 /// Key signature with its first sign at `x`; naturals if `cancel`.
@@ -276,7 +331,7 @@ fn draw_number(c: &mut Canvas, sp: f32, x: f32, y: f32, n: u32, col: Rgb) {
 }
 
 fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here: Option<f64>) {
-    let (t, sp, p) = (f.t, f.sp, &f.e.piece);
+    let (t, sp, p) = (f.t, f.sp, f.p);
     let bottom = top + f.staff;
     let staff_top = bottom - 4.0 * sp;
     let right = *line.bars.last().unwrap();
@@ -289,7 +344,7 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
     if let Some(tick) = here {
         let i = p.bar_at(tick as u32) - line.first;
         let x = if i == 0 { line.points[0].1 - 0.95 * sp } else { line.bars[i] };
-        let col = t.bg.mix(t.voices[2], if f.e.run.is_some() { 0.13 } else { 0.2 });
+        let col = t.bg.mix(t.voices[2], if f.running { 0.13 } else { 0.2 });
         c.rect(x, staff_top - 2.2 * sp, line.bars[i + 1] - x, low - staff_top + 2.2 * sp, col);
     }
 
@@ -319,8 +374,8 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
         }
     }
 
-    let small = f.m.px * 0.85;
-    let label_y = top + f.m.line_h * 0.05;
+    let small = f.px * 0.85;
+    let label_y = top + f.line_h * 0.05;
     let mut label_end = X0 + c.draw_text(ui(), small, X0, label_y, t.dim, &p.number(line.first).to_string());
     for i in 0..count {
         let b = line.first + i;
@@ -353,7 +408,15 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
             let at = (if i == 0 { line.points[0].1 } else { x }).max(label_end + small * 0.7);
             label_end = at + text(c, at, label_y, small, col, &w);
         }
-        if f.e.hidden(b) {
+        if f.missed.get(b) == Some(&true) {
+            // a missed bar: a red bracket above the staff
+            let (x0, x1) = (if i == 0 { line.points[0].1 - 0.95 * sp } else { x } + 0.3 * sp, line.bars[i + 1] - 0.3 * sp);
+            let (y, w) = (staff_top - 2.2 * sp, (0.22 * sp).max(4.0));
+            c.rect(x0, y, x1 - x0, w, t.voices[0]);
+            c.rect(x0, y, w, 0.9 * sp, t.voices[0]);
+            c.rect(x1 - w, y, w, 0.9 * sp, t.voices[0]);
+        }
+        if f.hidden[b] {
             continue;
         }
         draw_bar(f, c, line, b, bottom, false);
@@ -377,7 +440,7 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
         end(c, right - 2.0, 2.0);
     }
 
-    if let (Some(tick), Some(_), true) = (here, f.e.run, f.e.prefs.playhead) {
+    if let (Some(tick), true, true) = (here, f.running, f.playhead) {
         c.rect(line.x(tick) - 1.5, staff_top - 2.2 * sp, 3.0, low - staff_top + 2.2 * sp, t.accent);
     }
 }
@@ -392,7 +455,7 @@ fn flags(ticks: u32) -> usize {
 
 /// Notes, rests, beams and ties of one bar, for the melody or the bass.
 fn draw_bar(f: &Frame, c: &mut Canvas, line: &Line, b: usize, bottom: f32, bass: bool) {
-    let p = &f.e.piece;
+    let p = f.p;
     let (sp, t) = (f.sp, f.t);
     let (voice, notes, signs) = if bass { (&p.bass, p.bass_in_bar(b), &f.signs.1) } else { (&p.notes, p.in_bar(b), &f.signs.0) };
     let offset = voice.partition_point(|n| n.start < p.bars[b].start);
@@ -609,9 +672,9 @@ fn draw_rest(c: &mut Canvas, sp: f32, ticks: u32, x: f32, bottom: f32, col: Rgb)
 fn draw_tab(f: &Frame, c: &mut Canvas, line: &Line, b: usize, top: f32, gap: f32, current: bool) {
     let t = f.t;
     let px = gap * 1.05;
-    let run = if f.e.run.is_some() { 0.13 } else { 0.2 };
+    let run = if f.running { 0.13 } else { 0.2 };
     let behind = if current { t.bg.mix(t.voices[2], run) } else { t.bg };
-    let p = &f.e.piece;
+    let p = f.p;
     for n in p.in_bar(b).iter().chain(p.bass_in_bar(b)).filter(|n| !n.tied) {
         for p in &n.pitches {
             let s = p.fret.to_string();
@@ -640,8 +703,8 @@ fn items(c: &mut Canvas, m: &Metrics, y: f32, sep: Rgb, list: &[(String, Rgb, bo
     }
 }
 
-fn draw_header(f: &Frame, c: &mut Canvas, bar: usize) {
-    let (e, t, m) = (f.e, f.t, &f.m);
+fn draw_header(e: &Trainer, c: &mut Canvas, m: &Metrics, bar: usize) {
+    let t = e.theme();
     c.rect(0.0, 0.0, W, m.header_h, t.panel);
     let dotted = if e.piece.meter.compound() { "." } else { "" };
     let mut place = place_name(e.piece.bars[bar].position);
@@ -661,8 +724,8 @@ fn draw_header(f: &Frame, c: &mut Canvas, bar: usize) {
     items(c, m, ((m.header_h - m.px * 1.2) / 2.0).round(), t.line, &list);
 }
 
-fn draw_status(f: &Frame, c: &mut Canvas, bar: usize) {
-    let (e, t, m) = (f.e, f.t, &f.m);
+fn draw_status(e: &Trainer, c: &mut Canvas, m: &Metrics, bar: usize) {
+    let t = e.theme();
     c.rect(0.0, m.status_y, W, H - m.status_y, t.panel);
     let y = m.status_y + 10.0;
     let hint = |s: &str| (s.to_string(), t.dim, false);
@@ -671,6 +734,17 @@ fn draw_status(f: &Frame, c: &mut Canvas, bar: usize) {
         n => format!("Bar {n} of {}", e.piece.number(e.piece.bars.len() - 1)),
     }, t.ink, true);
     let list = match (&e.run, e.count_in()) {
+        (None, _) if e.marking && e.message.is_empty() => {
+            let missed = e.missed.iter().filter(|&&x| x).count();
+            let mut l = vec![("Which bars went wrong?".to_string(), t.accent, true)];
+            l.push(hint(if e.missed[bar] { "A unmark" } else { "A mark" }));
+            l.push(hint("X hear it"));
+            l.push(match missed {
+                0 => hint("Start: none"),
+                n => (format!("Start: done, {n}"), t.ink, false),
+            });
+            l
+        }
         _ if e.scanning().is_some() => {
             // what to look for in the seconds before you play
             let p = &e.piece;

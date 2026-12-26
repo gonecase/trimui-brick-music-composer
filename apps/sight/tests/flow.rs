@@ -21,7 +21,9 @@ fn dir(name: &str) -> PathBuf {
 
 fn trainer(d: &std::path::Path) -> (Trainer, SharedSynth) {
     let synth = shared();
-    (Trainer::new(Some(5)).with_synth(synth.clone()).with_data(d.to_path_buf()), synth)
+    let mut t = Trainer::new(Some(5)).with_synth(synth.clone()).with_data(d.to_path_buf());
+    t.prefs.mark = false;
+    (t, synth)
 }
 
 /// In free practice, and without the time to look a piece over.
@@ -397,4 +399,39 @@ fn same_music_in_another_position() {
     // it can still be rated
     press(&mut t, Button::Select);
     assert_eq!(t.rating, Some(2));
+}
+
+#[test]
+fn missed_bars_go_to_the_history() {
+    let d = dir("missed");
+    let (mut t, synth) = trainer(&d);
+    t.prefs.mark = true;
+    t.prefs.scan = 0;
+    press(&mut t, Button::R1);
+    press(&mut t, Button::R1); // pitches
+    t.message.clear();
+    press(&mut t, Button::Right);
+    press(&mut t, Button::Start); // from bar 2
+    run_out(&mut t, &synth);
+    assert!(t.marking && t.rating.is_none());
+    assert_eq!(t.bar, 1, "starts at the first bar that was read");
+    press(&mut t, Button::A);
+    press(&mut t, Button::Right);
+    press(&mut t, Button::X);
+    let (heard, peak) = run_out(&mut t, &synth);
+    assert!(t.marking && t.bar == 2 && peak > 0.02, "hears one bar and goes on");
+    assert!(heard < 6.0, "{heard} s");
+    for _ in 0..2 {
+        press(&mut t, Button::Left);
+    }
+    press(&mut t, Button::A);
+    assert!(!t.missed[0], "bar 1 was not read");
+    press(&mut t, Button::Start);
+    assert_eq!(t.rating, Some(2));
+    press(&mut t, Button::A);
+    let (t, _) = trainer(&d);
+    let e = t.progress.entries.last().unwrap();
+    assert!(e.marked);
+    assert_eq!(e.missed, [1]);
+    assert_eq!(e.facts["pos:0"], [7, 1]);
 }

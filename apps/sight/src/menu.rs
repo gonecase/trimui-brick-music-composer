@@ -34,6 +34,7 @@ pub enum Row {
     Suggested,
     Scan,
     LookAhead,
+    Mark,
     OtherPosition,
     // free practice
     Level,
@@ -94,7 +95,7 @@ impl Page {
             ],
             Page::Practice => &[Row::Level, Row::Position, Row::Second, Row::Strings, Row::Bars, Row::Page(Page::Music)],
             Page::Course => &[Row::Unit, Row::Step],
-            Page::Reading => &[Row::Tempo, Row::Suggested, Row::Scan, Row::LookAhead, Row::OtherPosition],
+            Page::Reading => &[Row::Tempo, Row::Suggested, Row::Scan, Row::LookAhead, Row::Mark, Row::OtherPosition],
             Page::Music => &[Row::Key, Row::Mode, Row::Modulate, Row::Meter, Row::Accidentals, Row::Doubles],
             Page::Playback => {
                 &[Row::Guide, Row::Instrument, Row::OctaveUp, Row::Click, Row::CountIn, Row::Accent, Row::Subdivide, Row::ClickSound]
@@ -134,6 +135,7 @@ impl Row {
             Row::Step => "Step",
             Row::Scan => "Look it over",
             Row::LookAhead => "Look ahead",
+            Row::Mark => "Mark missed bars",
             Row::OtherPosition => "Same music in",
             Row::Progress => "Progress",
             Row::Version => "Version",
@@ -183,6 +185,7 @@ impl Row {
             Row::Step => "What to practise in the unit. On the score: L1 / R1",
             Row::Scan => "Time to scan a new piece before the count-in",
             Row::LookAhead => "Hides the bar you are playing, so you read ahead",
+            Row::Mark => "After reading. The app learns what is hard for you",
             Row::OtherPosition => "The piece on screen, moved to another position",
             Row::Page(Page::Music) => "Keys, key changes, time signature, accidentals",
             Row::Page(Page::Playback) => "Instrument, metronome and count-in",
@@ -334,6 +337,7 @@ impl Trainer {
             }
             Row::Scan => if p.scan == 0 { "no".into() } else { format!("{} seconds", p.scan) },
             Row::LookAhead => on_off(p.look_ahead),
+            Row::Mark => on_off(p.mark),
             Row::OtherPosition => place_name(self.piece.bars[0].position),
             Row::Page(Page::Practice) => {
                 let place = match r.position {
@@ -509,6 +513,7 @@ impl Trainer {
             Row::Free => p.free = !p.free,
             Row::Scan => p.scan = step(&[0, 5, 10, 20, 30], p.scan, d),
             Row::LookAhead => p.look_ahead = !p.look_ahead,
+            Row::Mark => p.mark = !p.mark,
             Row::Level => {
                 let l = (level.floor() + d as f32).clamp(1.0, MAX_LEVEL as f32);
                 self.level_edit = Some(l);

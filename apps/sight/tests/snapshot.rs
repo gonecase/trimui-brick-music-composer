@@ -89,6 +89,8 @@ fn reading() {
     seconds(&mut t, &synth, 9.0);
     render(&mut t, "reading");
     seconds(&mut t, &synth, 120.0);
+    assert!(t.marking);
+    press(&mut t, Button::Start);
     assert!(t.rating.is_some());
     render(&mut t, "rating");
     press(&mut t, Button::A);
@@ -225,6 +227,7 @@ fn course() {
     seconds(&mut t, &synth, 9.0);
     render(&mut t, "look_ahead");
     seconds(&mut t, &synth, 200.0);
+    press(&mut t, Button::Start);
     render(&mut t, "course_rating");
     press(&mut t, Button::A);
     for _ in 0..13 {
@@ -255,4 +258,19 @@ fn course() {
     press(&mut t, Button::Right);
     press(&mut t, Button::Right);
     render(&mut t, "course_list");
+}
+
+#[test]
+fn marking() {
+    let synth = shared();
+    let mut t = lesson("4.3", 4, 21).with_synth(synth.clone());
+    t.prefs.scan = 0;
+    press(&mut t, Button::Start);
+    seconds(&mut t, &synth, 200.0);
+    assert!(t.marking);
+    press(&mut t, Button::A);
+    press(&mut t, Button::Right);
+    press(&mut t, Button::Right);
+    press(&mut t, Button::A);
+    render(&mut t, "marking");
 }

@@ -42,6 +42,23 @@ pub struct Entry {
     pub step: u8,
     pub next_unit: String,
     pub next_step: u8,
+    /// The missed bars were marked (or there were none); without it, `missed` says nothing.
+    pub marked: bool,
+    /// Missed bars, from 0.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missed: Vec<u16>,
+    /// By tag (see `facts`): bars read that have it, and how many of those were missed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub facts: BTreeMap<String, [u32; 2]>,
+    /// Drills and tests: right answers, and how many there were.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub right: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub of: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Default)]
@@ -59,6 +76,11 @@ pub fn track(position: Option<u8>) -> String {
         Some(0) => "open".into(),
         Some(p) => p.to_string(),
     }
+}
+
+/// Is it a track of free practice? Only those have a level.
+pub fn is_free(track: &str) -> bool {
+    matches!(track, "auto" | "open") || track.parse::<u8>().is_ok()
 }
 
 /// Day number in local time.
@@ -99,9 +121,9 @@ impl Progress {
         last.unwrap_or(best * 0.6).clamp(1.0, MAX_LEVEL as f32)
     }
 
-    /// Current level of each track that was used; the course has no level.
+    /// Current level of each track of free practice; other ones (course, drills) have none.
     pub fn tracks(&self) -> BTreeMap<String, f32> {
-        self.entries.iter().filter(|e| e.track != crate::course::TRACK).map(|e| (e.track.clone(), e.after)).collect()
+        self.entries.iter().filter(|e| is_free(&e.track)).map(|e| (e.track.clone(), e.after)).collect()
     }
 
     /// Level after rating a piece (rating 1 to 5).

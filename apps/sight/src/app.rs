@@ -1,6 +1,7 @@
 //! The trainer: the piece on screen, reading and listening, rating, and what is saved.
 
 use crate::course::{self, Place, STEPS, UNITS};
+use crate::facts;
 use crate::menu::Menu;
 use crate::music::{generate, key_title, position_name, tempo_for, unlock, Piece, Request, MAX_LEVEL, MAX_POSITION, TPQ};
 use crate::progress::{track, Entry, Progress, RATINGS};
@@ -41,6 +42,8 @@ pub struct Prefs {
     pub scan: u32,
     /// Hide the bar that you are in.
     pub look_ahead: bool,
+    /// After reading, mark the bars that went wrong.
+    pub mark: bool,
     pub request: Request,
     /// Beats per minute; `None` follows the level.
     pub tempo: Option<u32>,
@@ -70,6 +73,7 @@ impl Default for Prefs {
             place: None,
             scan: 10,
             look_ahead: false,
+            mark: true,
             request: Request::default(),
             tempo: None,
             theme: THEMES[0].name.into(),
@@ -103,6 +107,8 @@ pub enum Mode {
 pub struct Run {
     pub mode: Mode,
     pub from: u32,
+    /// Where it ends.
+    pub to: u32,
     /// Samples before the music starts.
     offset: u64,
     /// Where the count-in starts, in ticks; before it you look over the piece.
@@ -131,6 +137,12 @@ pub struct Trainer {
     bars_read: u32,
     seconds: f32,
     pub tries: u32,
+    /// Bars that were read, and those that went wrong.
+    pub read: Vec<bool>,
+    pub missed: Vec<bool>,
+    /// Marking the missed bars, after reading.
+    pub marking: bool,
+    marked: bool,
     /// Chosen answer, while asking how it was.
     pub rating: Option<usize>,
     pub menu: Option<Menu>,
@@ -173,6 +185,10 @@ impl Trainer {
             bars_read: 0,
             seconds: 0.0,
             tries: 0,
+            read: Vec::new(),
+            missed: Vec::new(),
+            marking: false,
+            marked: false,
             rating: None,
             menu: None,
             stats: None,
@@ -316,6 +332,9 @@ impl Trainer {
         self.bar = 0;
         self.scroll = 0.0;
         (self.bars_read, self.seconds, self.tries) = (0, 0.0, 0);
+        self.read = vec![false; self.piece.bars.len()];
+        self.missed = self.read.clone();
+        (self.marking, self.marked) = (false, false);
         self.rating = None;
         self.stale = false;
     }
@@ -376,6 +395,10 @@ impl Trainer {
             step: step(self.lesson),
             next_unit: id(next),
             next_step: step(next),
+            marked: self.marked,
+            missed: (0..self.missed.len()).filter(|&b| self.missed[b]).map(|b| b as u16).collect(),
+            facts: facts::count(&self.piece, &self.read, &self.missed),
+            ..Default::default()
         });
         let before = self.level;
         let lesson = self.lesson;
@@ -439,10 +462,17 @@ impl Trainer {
     pub fn start(&mut self, mode: Mode) {
         // look over a piece before you read it for the first time
         let scan = if mode == Mode::Read && self.tries == 0 { self.prefs.scan } else { 0 };
-        self.run_after(mode, scan);
+        self.run_after(mode, scan, self.piece.total());
     }
 
-    fn run_after(&mut self, mode: Mode, scan: u32) {
+    /// Play only the chosen bar.
+    fn hear_bar(&mut self) {
+        let end = self.piece.bars[self.bar].start + self.piece.meter.ticks();
+        self.run_after(Mode::Listen, 0, end);
+    }
+
+    /// Start at the chosen bar and go on to tick `to`.
+    fn run_after(&mut self, mode: Mode, scan: u32, to: u32) {
         self.stop();
         self.message.clear();
         let Some(synth) = self.synth.clone() else { return };
@@ -467,7 +497,7 @@ impl Trainer {
         let click = |t: f64, level| ClickEvent { start: (t * spt).max(0.0) as u64, level };
         let mut clicks: Vec<ClickEvent> = before.into_iter().map(|(t, l)| click(scan + t * scale, l)).collect();
         if metronome.on {
-            let end = (self.piece.total() - first) as f64 / scale;
+            let end = (to - first) as f64 / scale;
             let skip = (from - first) as f64;
             let all = metronome.clicks(&grid, 0, end as u32).into_iter().map(|(t, l)| (t * scale - skip, l));
             clicks.extend(all.filter(|x| x.0 > -0.01).map(|(t, l)| click(lead + t, l)));
@@ -482,7 +512,7 @@ impl Trainer {
         if velocity > 0.0 {
             let voices = [&self.piece.notes, &self.piece.bass];
             let notes = voices.iter().flat_map(|v| v.iter().enumerate().map(move |(i, n)| (v, i, n)));
-            for (voice, i, n) in notes.filter(|(_, _, n)| n.start >= from && !n.tied) {
+            for (voice, i, n) in notes.filter(|(_, _, n)| n.start >= from && n.start < to && !n.tied) {
                 let held: u32 = voice[i + 1..].iter().take_while(|n| n.tied).map(|n| n.ticks).sum();
                 for p in &n.pitches {
                     events.push(NoteEvent {
@@ -498,7 +528,7 @@ impl Trainer {
             }
         }
         // a silent note at the end keeps the clock running to the last beat
-        let end = offset + ((self.piece.total() - from) as f64 * spt) as u64;
+        let end = offset + ((to - from) as f64 * spt) as u64;
         events.push(NoteEvent { start: end, len: 1, midi: 60, velocity: 0.0, pan: 0.0, channel: 0, string: None });
         self.apply_sound();
         if let Ok(mut s) = synth.lock() {
@@ -508,7 +538,7 @@ impl Trainer {
             self.tries += 1;
         }
         let ready = from as f64 - count as f64 * scale;
-        self.run = Some(Run { mode, from, offset, ready, samples_per_tick: spt, at: from as f64 - lead });
+        self.run = Some(Run { mode, from, to, offset, ready, samples_per_tick: spt, at: from as f64 - lead });
     }
 
     /// Stop playing, and count what was read.
@@ -519,6 +549,10 @@ impl Trainer {
         }
         if run.mode == Mode::Read {
             let ticks = (run.at.min(self.piece.total() as f64) - run.from as f64).max(0.0);
+            for (b, bar) in self.piece.bars.iter().enumerate() {
+                let end = (bar.start + self.piece.meter.ticks()) as f64;
+                self.read[b] |= bar.start >= run.from && end <= run.at + 1.0;
+            }
             self.bars_read += (ticks / self.piece.meter.ticks() as f64).round() as u32;
             self.seconds += (ticks * run.samples_per_tick / SAMPLE_RATE as f64) as f32;
         }
@@ -528,7 +562,7 @@ impl Trainer {
     fn follow(&mut self) {
         let Some(run) = &mut self.run else { return };
         let position = self.synth.as_ref().and_then(|s| s.lock().ok()).and_then(|s| s.position());
-        let end = self.piece.total() as f64;
+        let end = run.to as f64;
         match position {
             Some(p) => run.at = run.from as f64 + (p as f64 - run.offset as f64) / run.samples_per_tick,
             None => run.at = end,
@@ -536,17 +570,60 @@ impl Trainer {
         if run.at >= end {
             let mode = run.mode;
             self.stop();
+            if self.marking {
+                return; // the bar was heard, go on marking
+            }
             self.bar = 0;
             if mode == Mode::Read {
-                self.ask();
+                self.finish();
             }
+        }
+    }
+
+    /// After reading: first the missed bars, then how it was.
+    fn finish(&mut self) {
+        self.menu = None;
+        self.stats = None;
+        if self.prefs.mark && self.read.contains(&true) {
+            self.marking = true;
+            self.bar = self.read.iter().position(|&r| r).unwrap_or(0);
+        } else {
+            self.ask();
         }
     }
 
     fn ask(&mut self) {
         self.menu = None;
         self.stats = None;
-        self.rating = Some(2);
+        self.marking = false;
+        // the more bars were missed, the harder it was
+        let count = |v: &[bool]| v.iter().filter(|&&x| x).count();
+        let (read, missed) = (count(&self.read).max(1), count(&self.missed));
+        self.rating = Some(match missed * 100 / read {
+            0..=20 => 2,
+            21..=50 => 3,
+            _ => 4,
+        });
+    }
+
+    /// Buttons while marking the missed bars.
+    fn mark_input(&mut self, b: Button) {
+        match b {
+            Button::Left => self.move_bar(-1),
+            Button::Right => self.move_bar(1),
+            Button::Up => self.move_bar(-(self.prefs.line_bars as i32)),
+            Button::Down => self.move_bar(self.prefs.line_bars as i32),
+            Button::A if self.read[self.bar] => self.missed[self.bar] ^= true,
+            Button::A => self.message = "You did not read this bar".into(),
+            Button::X => self.hear_bar(),
+            Button::Start | Button::Select => {
+                self.marked = true;
+                self.bar = 0;
+                self.ask();
+            }
+            Button::B | Button::Menu => self.marking = false,
+            _ => {}
+        }
     }
 
     /// Place to show: the running position, or the chosen bar.
@@ -664,13 +741,16 @@ impl Trainer {
         if self.menu.is_some() {
             return self.menu_input(b);
         }
+        if self.marking && self.run.is_none() {
+            return self.mark_input(b);
+        }
         if let Some(mode) = self.run.map(|r| r.mode) {
             match b {
                 Button::Start if self.scanning().is_some() => {
                     // seen enough: count in now
                     self.stop();
                     self.tries -= 1;
-                    self.run_after(Mode::Read, 0);
+                    self.run_after(Mode::Read, 0, self.piece.total());
                     return;
                 }
                 Button::X if self.scanning().is_some() => {
@@ -681,6 +761,7 @@ impl Trainer {
                     self.message = message;
                     return;
                 }
+                _ if self.marking => return self.stop(),
                 Button::Start | Button::A | Button::B => {
                     self.stop();
                     self.message = if mode == Mode::Read { "Stopped. Select: rate it" } else { "Stopped" }.into();
@@ -709,7 +790,7 @@ impl Trainer {
             Button::R1 => self.next_place(1),
             Button::L2 => self.change_tempo(-4),
             Button::R2 => self.change_tempo(4),
-            Button::Select if self.tries > 0 => self.ask(),
+            Button::Select if self.tries > 0 => self.finish(),
             Button::Select => self.message = "Read it first with Start, then rate it".into(),
             Button::Fn1 => self.open_menu(),
             Button::Fn2 => self.open_stats(),
@@ -745,6 +826,16 @@ impl Trainer {
             return "closed the menu".into();
         }
         let bar = self.piece.number(self.bar);
+        if was.marking {
+            return match b {
+                Button::A if self.missed[self.bar] => format!("bar {bar} went wrong"),
+                Button::A => format!("bar {bar} was fine"),
+                Button::X => format!("plays bar {bar}"),
+                Button::Start | Button::Select => "done marking, now say how it was".into(),
+                Button::B | Button::Menu => "back to the piece, not rated".into(),
+                _ => format!("bar {bar}: A marks it if it went wrong"),
+            };
+        }
         match b {
             Button::Start if self.scanning().is_some() => "look the music over; Start again to begin now".into(),
             Button::Start => format!("read from bar {bar}: count-in first, then play along"),
@@ -754,7 +845,7 @@ impl Trainer {
             Button::Up | Button::Down => format!("one line {}, bar {bar}", if b == Button::Up { "up" } else { "down" }),
             Button::B => "back to the first bar".into(),
             Button::Y => if self.tab { "shows the tab" } else { "hides the tab" }.into(),
-            Button::Select => "asks how it was".into(),
+            Button::Select => "mark the missed bars, then say how it was".into(),
             Button::Fn2 => "your progress".into(),
             Button::Menu => "saves and quits: press Menu again to do it".into(),
             _ => "stop first".into(),
@@ -766,6 +857,7 @@ struct Before {
     rating: bool,
     stats: bool,
     menu: bool,
+    marking: bool,
     run: bool,
 }
 
@@ -776,9 +868,9 @@ impl App for Trainer {
             Input::Release(_) => return,
         };
         self.message.clear();
-        let was = Before { rating: self.rating.is_some(), stats: self.stats.is_some(), menu: self.menu.is_some(), run: self.run.is_some() };
+        let was = Before { rating: self.rating.is_some(), stats: self.stats.is_some(), menu: self.menu.is_some(), marking: self.marking, run: self.run.is_some() };
         // in learn mode the first press on Menu only explains it
-        let on_score = !(was.rating || was.stats || was.menu);
+        let on_score = !(was.rating || was.stats || was.menu || was.marking);
         let explained = matches!(self.callout, Some((Button::Menu, _)));
         if !(self.prefs.learn && on_score && b == Button::Menu && !explained) {
             self.handle(b);

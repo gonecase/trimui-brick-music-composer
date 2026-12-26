@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod course;
+pub mod facts;
 pub mod menu;
 pub mod music;
 pub mod progress;
