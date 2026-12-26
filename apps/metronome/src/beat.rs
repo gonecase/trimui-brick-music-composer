@@ -33,7 +33,7 @@ impl Default for Beat {
     }
 }
 
-const LEVELS: [Option<Level>; 4] = [None, Some(Level::Soft), Some(Level::Normal), Some(Level::Accent)];
+pub const LEVELS: [Option<Level>; 4] = [None, Some(Level::Soft), Some(Level::Normal), Some(Level::Accent)];
 
 pub fn level_name(l: Option<Level>) -> &'static str {
     match l {
