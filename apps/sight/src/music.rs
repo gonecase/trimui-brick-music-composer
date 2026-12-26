@@ -27,19 +27,21 @@ pub const UNLOCKS: &[(u32, &str)] = &[
     (6, "second position and 2/4 time"),
     (7, "dotted quarter notes"),
     (8, "all six strings, three sharps or flats, longer pieces"),
-    (9, "rests and notes outside the key"),
+    (9, "rests, dynamics and notes outside the key"),
     (10, "fifth position and 6/8 time"),
     (11, "ties and off-beat rhythms"),
     (12, "eighth rests on the beat"),
     (13, "key changes and four sharps or flats"),
     (14, "sixteenth notes, third and seventh position"),
+    (15, "repeats, with first and second endings"),
     (16, "position shifts within a piece, 16 bars"),
-    (17, "dotted eighth notes"),
+    (17, "dotted eighth notes and shifts within a phrase"),
     (18, "two notes at once and 12/8 time"),
     (19, "triplets and five sharps or flats"),
     (20, "9/8 time and first, fourth and ninth position"),
     (21, "changes to distant keys"),
     (22, "off-beat sixteenths"),
+    (23, "a second voice that moves with the melody"),
     (24, "chords, and every position up to the twelfth"),
     (25, "six sharps or flats"),
     (26, "5/4 time"),
@@ -522,8 +524,8 @@ pub struct Extras {
     pub repeats: f32,
     pub endings: bool,
     pub da_capo: bool,
-    /// Position shifts within a phrase.
-    pub shifts: bool,
+    /// How often the position changes within a phrase (0 to 1).
+    pub shifts: f32,
     /// The bass moves; more and more, from 1 to 3.
     pub voices: u32,
     /// Phrases come back, as in a song.
@@ -925,13 +927,13 @@ impl Writer<'_> {
         let mut last: Option<Pitch> = None;
         let mut before: i32 = 0; // interval that led to `last`
         let count = phrases.len();
-        for pi in 0..count {
+        for (pi, ph) in phrases.iter_mut().enumerate() {
             let final_phrase = pi + 1 == count;
             // two different bars and an ending; the first bar comes back
             let mut rhythm: Vec<Vec<(i32, bool)>>;
             // bars that sound like an earlier one
-            let mut echo: Vec<Option<usize>> = vec![None; phrases[pi].chords.len()];
-            if let Some(j) = phrases[pi].like {
+            let mut echo: Vec<Option<usize>> = vec![None; ph.chords.len()];
+            if let Some(j) = ph.like {
                 rhythm = rhythms[j][..3].to_vec();
                 for (k, e) in echo.iter_mut().enumerate().take(3) {
                     *e = Some(starts[j] + k);
@@ -955,17 +957,17 @@ impl Writer<'_> {
             if pi == 0 {
                 theme = rhythm[0].clone();
             }
-            let endings = phrases[pi].endings;
+            let endings = ph.endings;
             let first = self.ending(meter, final_phrase && !endings);
             rhythm.push(first);
             if endings {
                 let second = self.ending(meter, final_phrase);
                 rhythm.push(second);
             }
-            if self.extras.shifts && chance(self.rng, 0.55) {
-                self.shift(&mut phrases[pi], &rhythm);
+            if chance(self.rng, self.extras.shifts) {
+                self.shift(ph, &rhythm);
             }
-            let ph = &phrases[pi];
+            let ph = &*ph;
             let phrase_bar = piece.bars.len();
             let up = chance(self.rng, 0.7);
             let mut turn = (last, before);
@@ -1332,13 +1334,13 @@ pub fn generate(level: u32, req: &Request, rng: &mut Rng) -> Piece {
         rit: level >= 14 && wants(req.marks, 9),
         repeats: match req.repeats {
             Choice::On => 1.0,
-            Choice::Auto if level >= 14 => 0.25,
+            Choice::Auto if level >= 15 => 0.25,
             _ => 0.0,
         },
         endings: true,
         da_capo: level >= 20,
-        shifts: level >= 18 && req.position.is_none(),
-        voices: [(26, 3), (23, 2), (20, 1)].iter().find(|x| level >= x.0).map_or(0, |x| x.1),
+        shifts: if level >= 17 && req.position.is_none() { 0.5 } else { 0.0 },
+        voices: [(28, 3), (25, 2), (23, 1)].iter().find(|x| level >= x.0).map_or(0, |x| x.1),
         forms: level >= 3,
         style,
     };
@@ -1391,6 +1393,19 @@ pub fn compose(plan: &Plan, rng: &mut Rng) -> Piece {
 
 /// The same with dynamics, repeats, styles and so on.
 pub fn compose_with(plan: &Plan, extras: Extras, rng: &mut Rng) -> Piece {
+    // a melody that stays very low has no room for notes below it: try another one
+    let good = |p: &Piece| plan.step != Step::Together || p.all().any(|n| n.pitches.len() > 1) || !p.bass.is_empty();
+    let mut p = compose_once(plan, extras, rng);
+    for _ in 0..5 {
+        if good(&p) {
+            break;
+        }
+        p = compose_once(plan, extras, rng);
+    }
+    p
+}
+
+fn compose_once(plan: &Plan, extras: Extras, rng: &mut Rng) -> Piece {
     let bass = plan.texture == Texture::Bass && has_bass(plan.meter);
     let req = Request {
         position: Some(if plan.positions.len() > 1 { pick(rng, &plan.positions) } else { plan.positions[0] }),
@@ -1584,7 +1599,7 @@ pub(crate) mod tests {
                 repeats: 0.5,
                 endings: chance(&mut rng, 0.5),
                 da_capo: chance(&mut rng, 0.5),
-                shifts: chance(&mut rng, 0.5),
+                shifts: pick(&mut rng, &[0.0, 0.7]),
                 voices: rng.below(4) as u32,
                 forms: chance(&mut rng, 0.7),
                 style,

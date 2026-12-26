@@ -134,7 +134,19 @@ fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
             let end = p.bars[b].start + p.meter.ticks();
             let next = |i: usize| at.get(i + 1).copied().unwrap_or(end);
             let hidden = |t: u32| p.pickup && t == 0;
-            (0..at.len()).map(|i| if hidden(at[i]) { (at[i], 0.0, 0.2) } else { let s = sign_room(at[i]); (at[i], s, room(next(i) - at[i]) + s) }).collect()
+            // a flag needs room that a beam does not
+            let notes = p.in_bar(b);
+            let beat = |n: &Note| (n.start - p.bars[b].start) / p.meter.pulse();
+            let flagged = |i: usize| flags(notes[i].ticks) > 0 && !notes[i].pitches.is_empty();
+            let joined = |i: usize, j: usize| j < notes.len() && flagged(i) && flagged(j) && beat(&notes[i]) == beat(&notes[j]);
+            let alone = |t: u32| {
+                let i = notes.binary_search_by_key(&t, |n| n.start).ok();
+                i.is_some_and(|i| flagged(i) && !joined(i, i + 1) && !joined(i, i.wrapping_sub(1)))
+            };
+            (0..at.len()).map(|i| if hidden(at[i]) { (at[i], 0.0, 0.2) } else {
+                let (sign, flag) = (sign_room(at[i]), if alone(at[i]) { 0.5 } else { 0.0 });
+                (at[i], sign, room(next(i) - at[i]) + sign + flag)
+            }).collect()
         })
         .collect();
     const LEAD: f32 = 1.5; // barline to first note
@@ -238,7 +250,7 @@ fn written(step: i32) -> i32 {
 }
 
 /// How to show a piece.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// Lines on screen, and most bars on a line.
     pub lines: usize,
@@ -248,8 +260,20 @@ pub struct Look {
     pub zoom: u32,
 }
 
-/// Staff space, staff bottom and tab (see `Frame`) for lines that are `block` high.
-fn size(p: &Piece, look: Look, block: f32, line_h: f32) -> (f32, f32, Option<(f32, f32)>) {
+/// Staff space, staff bottom and tab, see `Frame`.
+type Sizes = (f32, f32, Option<(f32, f32)>);
+
+/// The sizes found for a piece, to use them again for the next picture.
+pub(crate) struct Fitted {
+    piece: Piece,
+    look: Look,
+    block: f32,
+    line_h: f32,
+    sizes: Sizes,
+}
+
+/// Sizes for lines that are `block` high.
+fn size(p: &Piece, look: Look, block: f32, line_h: f32) -> Sizes {
     let shown = look.lines;
     let zoom = look.zoom as f32 / 100.0;
     // as large as the highest and lowest note allow
@@ -315,14 +339,29 @@ pub fn draw(e: &mut Trainer, c: &mut Canvas) {
     let shown = if e.tab { 1 } else { e.prefs.lines as usize };
     let look = Look { lines: shown, line_bars: e.prefs.line_bars as usize, tab: e.tab, zoom: e.prefs.notation_zoom };
     let block = (m.score_y - m.header_h - 6.0) / shown as f32;
-    let (sp, staff, tab) = size(&e.piece, look, block, m.line_h);
+    let known = e.sized.as_ref().filter(|s| (s.look, s.block, s.line_h) == (look, block, m.line_h) && s.piece == e.piece);
+    let (sp, staff, tab) = match known {
+        Some(s) => s.sizes,
+        None => {
+            let sizes = size(&e.piece, look, block, m.line_h);
+            e.sized = Some(Fitted { piece: e.piece.clone(), look, block, line_h: m.line_h, sizes });
+            sizes
+        }
+    };
 
     let lines = layout(&e.piece, sp, e.prefs.line_bars as usize);
     let here = e.here();
     let bar = e.piece.bar_at(here as u32);
     let now = lines.iter().rposition(|l| l.first <= bar).unwrap_or(0);
     // the line being read is on top, with the next one below it; the last two stay together
-    let target = now.min(lines.len().saturating_sub(shown)) as f32;
+    let mut target = now.min(lines.len().saturating_sub(shown)) as f32;
+    if let Some((back, close)) = e.next_jump().map(|(from, to, close)| (lines.iter().rposition(|l| l.first <= to).filter(|_| from < lines[now].first + lines[now].bars.len() - 1), close)) {
+        // before the music jumps back, the place where it goes on has to be in sight
+        match back {
+            Some(line) if line < now && (now - line < shown || close) => target = line as f32,
+            _ => {}
+        }
+    }
     let dt = e.last_draw.map_or(0.0, |t| t.elapsed().as_secs_f32()).min(0.1);
     e.last_draw = Some(Instant::now());
     if e.scroll == f32::MAX {
@@ -478,8 +517,11 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
         }
         // you can also come here from the end of the repeat
         let from = p.marks.sections.iter().find(|s| s.start == b).map(|s| p.bars[s.end - 1]);
-        if !p.rhythm && prev.into_iter().chain(from.filter(|_| b > 0)).any(|q| q.position != p.bars[b].position) || (b == 0 && !p.rhythm) {
-            words.push((place_name(p.bars[b].position), t.accent));
+        if !p.rhythm && (b == 0 || prev.into_iter().chain(from).any(|q| q.position != p.bars[b].position)) {
+            // where words crowd each other, the number is enough
+            let next_moves = b + 1 < p.bars.len() && p.bars[b + 1].position != p.bars[b].position;
+            let crowded = if i == 0 { !words.is_empty() && next_moves } else { label_end + small * 0.7 > x };
+            words.push((if crowded { position_name(p.bars[b].position).into() } else { place_name(p.bars[b].position) }, t.accent));
         }
         if new_key.is_some() {
             words.push((key_at(p, b), t.voices[2]));

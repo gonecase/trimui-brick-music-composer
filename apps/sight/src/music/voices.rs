@@ -1,6 +1,6 @@
 //! More than one line: a second voice under the melody, and arpeggios over chords.
 
-use super::{chance, half, pick, place, tonic, weighted, whose, Bar, Note, Phrase, Piece, Pitch, Style, Texture, Writer, OPEN, TPQ};
+use super::{chance, half, pick, place, tonic, weighted, whose, Bar, Note, Phrase, Piece, Pitch, Style, Texture, Writer, OPEN, SIMPLE, TPQ};
 use satb::model::step_to_midi;
 
 /// How the bass moves for some bars.
@@ -274,8 +274,9 @@ impl Writer<'_> {
     pub(super) fn arpeggios(&mut self, piece: &mut Piece, phrases: &mut [Phrase]) -> bool {
         let meter = piece.meter;
         let bar = meter.ticks();
-        let level = self.rhythms.level();
-        let unit = if level >= 14 && chance(self.rng, 0.4) { 3 } else if level >= 4 { 6 } else { TPQ };
+        let known = |parts: &[i32]| SIMPLE.iter().any(|c| c.parts == parts && self.rhythms.age(c) >= 0);
+        let (eighths, sixteenths) = (known(&[6, 6]), known(&[3, 3, 3, 3]));
+        let unit = if sixteenths && chance(self.rng, 0.4) { 3 } else if eighths || meter.compound() { 6 } else { TPQ };
         // which finger plays: thumb (0), index, middle, ring
         let group = match bar / unit {
             n if meter.compound() => if n.is_multiple_of(6) { 6 } else { 3 },
@@ -299,7 +300,7 @@ impl Writer<'_> {
         let (mut bars, mut notes, mut bass) = (Vec::new(), Vec::new(), Vec::new());
         let note = |start, ticks, p: Option<Pitch>| Note { start, ticks, pitches: p.into_iter().collect(), tied: false, triplet: false };
         for ph in phrases.iter_mut() {
-            if self.extras.shifts && chance(self.rng, 0.4) {
+            if chance(self.rng, self.extras.shifts * 0.8) {
                 // the thumb's open string or a new chord gives time to move
                 let any = vec![vec![(TPQ as i32, false)]; 5];
                 self.shift(ph, &any);

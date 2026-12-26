@@ -1,7 +1,7 @@
 //! The course: units with one position and key each, and five steps in every unit. When a
 //! position is new, rhythms and leaps get easier again, so only one thing is hard at a time.
 
-use crate::music::{compose, key_title, position_name, Meter, Piece, Plan, Step, Texture};
+use crate::music::{choose_style, compose_with, key_title, position_name, Extras, Meter, Piece, Plan, Step, Style, Texture};
 use crate::progress::{Entry, Progress};
 use satb::names::Rng;
 
@@ -44,15 +44,22 @@ pub struct Unit {
     /// Grade of the rhythms, and level of the leaps.
     rhythm: u32,
     leaps: u32,
+    /// What it is about, when that is not the key: in full, and for the map.
+    topic: Option<(&'static str, &'static str)>,
 }
 
 const fn unit(id: &'static str, keys: &'static [(i8, bool)], positions: &'static [u8], high: bool, rhythm: u32, leaps: u32) -> Unit {
-    Unit { id, keys, positions, high, rhythm, leaps }
+    Unit { id, keys, positions, high, rhythm, leaps, topic: None }
+}
+
+const fn about(topic: (&'static str, &'static str), u: Unit) -> Unit {
+    Unit { topic: Some(topic), ..u }
 }
 
 const MAJ: bool = false;
 const MIN: bool = true;
 const ALL: &[u8] = &[0, 2, 4, 5, 7, 9];
+const WIDE: &[u8] = &[0, 1, 2, 3, 4, 5, 7, 9, 10, 12];
 
 pub const UNITS: &[Unit] = &[
     // open position: long notes, then the keys around C
@@ -101,6 +108,12 @@ pub const UNITS: &[Unit] = &[
     unit("7.2", &[(-1, MAJ), (-2, MAJ), (-3, MAJ), (-1, MIN), (-2, MIN), (-3, MIN)], ALL, false, 7, 19),
     unit("7.3", &[(0, MAJ), (1, MAJ), (2, MAJ), (3, MAJ), (-1, MAJ), (-2, MAJ), (0, MIN), (2, MIN)], ALL, false, 7, 22),
     unit("7.4", &[(5, MAJ), (4, MAJ), (-4, MAJ), (-5, MAJ), (4, MIN), (-4, MIN), (3, MAJ), (-3, MAJ)], ALL, false, 7, 25),
+    // what scores have besides the notes, and whole pieces
+    about(("repeats and endings", "repeats"), unit("8.1", &[(1, MAJ), (2, MAJ), (-1, MAJ), (1, MIN), (2, MIN)], &[0, 2, 5], false, 6, 15)),
+    about(("two moving voices", "voices"), unit("8.2", &[(0, MAJ), (1, MAJ), (-1, MAJ), (0, MIN), (1, MIN)], &[0, 2, 5], false, 6, 15)),
+    about(("shifts within a phrase", "shifts"), unit("8.3", &[(1, MAJ), (2, MAJ), (3, MAJ), (2, MIN)], &[2, 4, 5, 7, 9], false, 5, 17)),
+    about(("high positions", "high"), unit("8.4", &[(2, MAJ), (3, MAJ), (4, MAJ), (1, MIN), (3, MIN)], &[7, 9, 10, 12], false, 5, 18)),
+    about(("whole pieces", "pieces"), unit("8.5", &[(0, MAJ), (1, MAJ), (2, MAJ), (3, MAJ), (4, MAJ), (-1, MAJ), (-2, MAJ), (-3, MAJ), (0, MIN), (1, MIN), (2, MIN), (-1, MIN)], WIDE, false, 7, 24)),
 ];
 
 /// Grade of a unit, from 1.
@@ -115,6 +128,9 @@ pub fn find(id: &str) -> Option<usize> {
 impl Unit {
     /// "C major, position V".
     pub fn title(&self) -> String {
+        if let Some((topic, _)) = self.topic {
+            return format!("{topic}, {}", self.place());
+        }
         let key = if let [(k, minor)] = self.keys { key_title(*k, *minor) } else { "mixed keys".into() };
         format!("{key}, {}", self.place())
     }
@@ -130,6 +146,9 @@ impl Unit {
 
     /// Two short lines for the map.
     pub fn short(&self) -> (String, String) {
+        if let Some((_, topic)) = self.topic {
+            return (topic.into(), String::new());
+        }
         let key = match self.keys {
             [(k, minor)] => {
                 let name = key_title(*k, *minor);
@@ -237,6 +256,7 @@ pub fn plan(at: Place, rng: &mut Rng) -> Plan {
         _ => &[m(4, 4), m(3, 4), m(6, 8), m(2, 4), m(9, 8), m(12, 8)],
     };
     let textures: &[Texture] = match (g, u.high) {
+        _ if u.id == "8.2" => &[Texture::Bass],
         (1, _) | (_, true) => &[Texture::Doubles],
         (2 | 3, _) => &[Texture::Doubles, Texture::Bass],
         _ => &[Texture::Doubles, Texture::Bass, Texture::Bass, Texture::Chords],
@@ -250,14 +270,48 @@ pub fn plan(at: Place, rng: &mut Rng) -> Plan {
         positions: if step == Step::Scale { vec![u.positions[pick(u.positions.len())]] } else { u.positions.to_vec() },
         strings: if u.high { (3, 5) } else { (0, 5) },
         meter: meters[pick(meters.len())],
-        bars: if g >= 5 && step == Step::Melody { 16 } else { 8 },
+        bars: match step {
+            Step::Melody | Step::Together if u.id == "8.5" => [16, 16, 24][pick(3)],
+            Step::Melody if g >= 5 => 16,
+            Step::Together if g >= 8 => 16,
+            _ => 8,
+        },
         // two things at once: simpler rhythms
         rhythm: if together { u.rhythm.div_ceil(2) } else { u.rhythm },
         leaps: u.leaps,
         chromatic: g >= 4 && step != Step::Rhythm,
-        modulate: g == 7 && at.unit + 2 >= UNITS.len() && step == Step::Melody,
+        modulate: u.leaps >= 22 && step == Step::Melody,
         pickup: step == Step::Melody && u.rhythm >= 3 && pick(3) == 0,
         texture: if together { textures[pick(textures.len())] } else { Texture::Single },
+    }
+}
+
+/// Dynamics, repeats, styles and so on for a step. They come little by little, and only where
+/// pitch and rhythm come together.
+pub fn extras(at: Place, plan: &Plan, rng: &mut Rng) -> Extras {
+    let u = &UNITS[at.unit];
+    let g = grade(at.unit);
+    if !matches!(plan.step, Step::Melody | Step::Together) {
+        return Extras::default();
+    }
+    let level = [1, 1, 8, 10, 14, 18, 24, 26][g as usize - 1];
+    let style = if g < 3 { Style::Plain } else { choose_style(level, plan.meter, plan.texture, true, rng) };
+    Extras {
+        // not together with a new position and the first rhythms in it
+        marks: if u.rhythm < 2 { 0 } else { [0, 0, 1, 1, 2, 2, 3, 3][g as usize - 1] },
+        rit: g >= 5,
+        repeats: match u.id {
+            "8.1" => 1.0,
+            "8.5" => 0.5,
+            _ => [0.0, 0.0, 0.0, 0.0, 0.2, 0.25, 0.3, 0.2][g as usize - 1],
+        },
+        endings: g >= 5,
+        da_capo: g >= 7,
+        shifts: if u.id == "8.3" { 0.9 } else if g >= 6 { 0.5 } else { 0.0 },
+        voices: [0, 0, 0, 0, 0, 1, 2, 3][g as usize - 1],
+        forms: g >= 2,
+        // the bass of a study stands still
+        style: if u.id == "8.2" && style == Style::Study { Style::Plain } else { style },
     }
 }
 
@@ -267,7 +321,9 @@ pub fn tempo_level(at: Place) -> u32 {
 }
 
 pub fn write(at: Place, rng: &mut Rng) -> Piece {
-    compose(&plan(at, rng), rng)
+    let plan = plan(at, rng);
+    let extras = extras(at, &plan, rng);
+    compose_with(&plan, extras, rng)
 }
 
 #[cfg(test)]
@@ -305,6 +361,23 @@ mod tests {
                     }
                 }
             }
+        }
+        // the last grade brings what it promises
+        let mut some = |id: &str, step: usize, has: &dyn Fn(&Piece) -> bool| {
+            let at = Place { unit: find(id).unwrap(), step };
+            (0..60).filter(|_| has(&write(at, &mut rng))).count()
+        };
+        assert_eq!(some("8.1", 3, &|p| p.played() > p.total()), 60);
+        assert_eq!(some("8.2", 4, &|p| !p.bass.is_empty()), 60);
+        assert!(some("8.2", 4, &|p| (0..p.bars.len()).any(|b| p.bass_in_bar(b).len() > 2)) > 30);
+        assert!(some("8.3", 3, &|p| p.bars.windows(2).filter(|w| w[0].position != w[1].position).count() > 3) > 30);
+        assert!(some("8.5", 3, &|p| p.bars.len() >= 24) > 8);
+        for (id, _) in [("1.1", 0), ("2.6", 0), ("3.1", 0)] {
+            assert_eq!(some(id, 3, &|p| !p.marks.dynamics.is_empty() || p.played() > p.total()), 0, "{id}");
+        }
+        assert_eq!(some("8.5", 3, &|p| p.marks.dynamics.is_empty()), 0);
+        for step in 0..3 {
+            assert_eq!(some("8.5", step, &|p| p.marks != Default::default()), 0, "nothing extra in step {step}");
         }
         assert_eq!(seen.len(), 3, "pairs, chords and bass: {seen:?}");
     }

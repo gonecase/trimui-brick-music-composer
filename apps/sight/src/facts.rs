@@ -33,9 +33,11 @@ pub enum Tag {
     Triplets,
     /// 6/8, 9/8, 12/8.
     Compound,
+    /// The music goes on somewhere else after the bar.
+    Repeats,
 }
 
-const PLAIN: [(Tag, &str, &str); 15] = [
+const PLAIN: [(Tag, &str, &str); 16] = [
     (Tag::Shift, "shift", "position shifts"),
     (Tag::LowStrings, "low", "low strings"),
     (Tag::Ledger, "ledger", "ledger lines"),
@@ -51,6 +53,7 @@ const PLAIN: [(Tag, &str, &str); 15] = [
     (Tag::Sixteenths, "sixteenths", "sixteenths"),
     (Tag::Triplets, "triplets", "triplets"),
     (Tag::Compound, "compound", "6/8 and its kind"),
+    (Tag::Repeats, "repeats", "repeats"),
 ];
 
 impl Tag {
@@ -91,6 +94,9 @@ pub fn tags(p: &Piece, bar: usize) -> BTreeSet<Tag> {
     let notes = p.in_bar(bar);
     if p.meter.compound() {
         out.insert(Tag::Compound);
+    }
+    if p.jump(bar).is_some() {
+        out.insert(Tag::Repeats);
     }
     let pulse = p.meter.pulse();
     for (i, n) in notes.iter().enumerate() {

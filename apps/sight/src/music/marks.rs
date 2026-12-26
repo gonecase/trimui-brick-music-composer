@@ -317,10 +317,7 @@ fn manner(rng: &mut Rng, piece: &Piece, bar: usize, m: &mut Manner) {
     let sounds = |i: usize| !notes[i].pitches.is_empty();
     // short notes of the same beat
     let mut groups: Vec<(usize, usize)> = Vec::new();
-    for i in 0..notes.len() {
-        if !sounds(i) || notes[i].ticks > 6 {
-            continue;
-        }
+    for (i, _) in notes.iter().enumerate().filter(|(_, n)| !n.pitches.is_empty() && n.ticks <= 6) {
         match groups.last_mut() {
             Some(g) if g.1 + 1 == i && at(g.0) / pulse == at(i) / pulse => g.1 = i,
             _ => groups.push((i, i)),

@@ -190,6 +190,8 @@ pub struct Trainer {
     pub(crate) scroll: f32,
     pub(crate) scrolling: bool,
     pub(crate) last_draw: Option<Instant>,
+    /// Size of the music on screen; finding it takes longer than drawing a line.
+    pub(crate) sized: Option<crate::view::Fitted>,
     pub(crate) desktop_keys: bool,
     pub(crate) menu_rows: [usize; crate::menu::Page::ALL.len()],
     /// Level chosen in the menu; counts when the menu closes.
@@ -233,6 +235,7 @@ impl Trainer {
             scroll: 0.0,
             scrolling: false,
             last_draw: None,
+            sized: None,
             desktop_keys: false,
             menu_rows: Default::default(),
             level_edit: None,
@@ -693,6 +696,24 @@ impl Trainer {
         }
     }
 
+    /// While it plays: the bar before the next jump to an earlier one, where that goes, and
+    /// whether it is less than half a beat away.
+    pub(crate) fn next_jump(&self) -> Option<(usize, usize, bool)> {
+        let at = self.run.as_ref()?.at.max(0.0);
+        let (order, ticks) = (self.piece.order(), self.piece.meter.ticks() as f64);
+        let k = (at / ticks) as usize;
+        let i = (k..order.len() - 1).find(|&i| order[i + 1] <= order[i])?;
+        Some((order[i], order[i + 1], (i + 1) as f64 * ticks - at < self.piece.meter.pulse() as f64 / 2.0))
+    }
+
+    /// Playing a bar for the second time, because of a repeat.
+    pub fn repeating(&self) -> bool {
+        let Some(r) = self.run.as_ref().filter(|r| r.at >= r.from as f64) else { return false };
+        let order = self.piece.order();
+        let k = ((r.at / self.piece.meter.ticks() as f64) as usize).min(order.len() - 1);
+        order[..k].contains(&order[k])
+    }
+
     /// Show the chosen bar at once, without gliding.
     pub fn scroll_to_bar(&mut self) {
         self.scroll = f32::MAX;
@@ -968,4 +989,24 @@ pub fn place_name(p: u8) -> String {
 /// Title of the piece's key at a bar.
 pub fn key_at(p: &Piece, bar: usize) -> String {
     key_title(p.bars[bar].key, p.bars[bar].minor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slowing_down_goes_both_ways() {
+        let even = Pace { samples_per_tick: 100.0, rit: None };
+        let slow = Pace { samples_per_tick: 100.0, rit: Some((96.0, 192.0)) };
+        for t in 0..220 {
+            let t = t as f64;
+            assert_eq!(even.samples(t), t * 100.0);
+            assert!((slow.tick(slow.samples(t)) - t).abs() < 1e-6, "{t}");
+        }
+        assert_eq!(slow.samples(96.0), 9600.0);
+        let step = |t: f64| slow.samples(t + 1.0) - slow.samples(t);
+        assert!(step(100.0) < step(150.0) && step(150.0) < step(190.0));
+        assert!((step(191.0) - 100.0 * (1.0 + SLOWER)).abs() < 1.0);
+    }
 }

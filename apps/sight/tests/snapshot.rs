@@ -36,7 +36,7 @@ fn at(level: f32, request: Request, seed: u64) -> Trainer {
 
 fn seconds(t: &mut Trainer, synth: &SharedSynth, s: f32) {
     let mut buf = vec![0.0f32; 4800 * 2];
-    for _ in 0..(s * 10.0) as u32 {
+    for _ in 0..(s * 10.0).max(1.0) as u32 {
         synth.lock().unwrap().render(&mut buf);
         t.update();
     }
@@ -273,4 +273,60 @@ fn marking() {
     press(&mut t, Button::Right);
     press(&mut t, Button::A);
     render(&mut t, "marking");
+}
+
+/// Pieces with something special: dynamics, endings, two moving voices, in all sizes.
+#[test]
+fn marks() {
+    let find = |id: &str, step: usize, good: &dyn Fn(&sight::music::Piece) -> bool| {
+        (0..400).map(|seed| lesson(id, step, seed)).find(|t| good(&t.piece)).unwrap_or_else(|| panic!("{id}"))
+    };
+    let mut t = find("8.1", 4, &|p| p.marks.sections.first().is_some_and(|s| s.endings && s.end == 8) && !p.marks.slurs.is_empty());
+    render(&mut t, "marks_repeat");
+    t.bar = 7;
+    t.scroll_to_bar();
+    render(&mut t, "marks_endings");
+    let mut t = find("8.2", 5, &|p| p.bass.iter().filter(|n| n.pitches.is_empty()).count() > 1 && !p.marks.hairpins.is_empty());
+    render(&mut t, "marks_voices");
+    for zoom in [70, 160] {
+        t.prefs.notation_zoom = zoom;
+        render(&mut t, &format!("marks_voices_{zoom}"));
+    }
+    t.prefs.notation_zoom = 100;
+    t.prefs.text_zoom = 160;
+    render(&mut t, "marks_voices_text");
+    t.prefs.text_zoom = 100;
+    press(&mut t, Button::Y);
+    render(&mut t, "marks_voices_tab");
+    let mut t = find("8.5", 4, &|p| p.marks.fine.is_some());
+    t.prefs.lines = 1;
+    render(&mut t, "marks_one_line");
+    t.prefs.lines = 2;
+    t.bar = t.piece.bars.len() - 1;
+    t.scroll_to_bar();
+    render(&mut t, "marks_da_capo");
+    // the start of a repeat is in sight before the music goes back to it
+    let synth = shared();
+    let mut t = find("8.1", 4, &|p| p.marks.sections.first().is_some_and(|s| s.start == 0 && s.end == 8) && p.meter.beats == 4).with_synth(synth.clone());
+    t.prefs.scan = 0;
+    press(&mut t, Button::Start);
+    let bar = t.piece.meter.ticks() as f64;
+    while t.here() < 8.0 * bar - 4.0 {
+        seconds(&mut t, &synth, 0.05);
+    }
+    render(&mut t, "marks_before_jump");
+    while t.here() > bar {
+        seconds(&mut t, &synth, 0.05);
+    }
+    assert!(t.repeating());
+    // what you play is hidden, with all its marks
+    let synth = shared();
+    let mut t = find("8.1", 4, &|p| !p.marks.hairpins.is_empty() && p.marks.hairpins[0].from < p.bars[1].start && !p.pickup).with_synth(synth.clone());
+    t.prefs.look_ahead = true;
+    t.prefs.scan = 0;
+    press(&mut t, Button::Start);
+    while t.here() < t.piece.bars[1].start as f64 + 3.0 {
+        seconds(&mut t, &synth, 0.1);
+    }
+    render(&mut t, "marks_hidden");
 }

@@ -125,6 +125,7 @@ fn loud_sign(l: Loud) -> char {
 }
 
 /// What the notes, stems, signs and rests of a voice cover.
+#[allow(clippy::too_many_arguments)]
 fn ink(p: &Piece, sp: f32, line: &Line, signs: &Signs, b: usize, bottom: f32, bass: bool, out: &mut Vec<Ink>) {
     let (voice, notes) = if bass { (&p.bass, p.bass_in_bar(b)) } else { (&p.notes, p.in_bar(b)) };
     let offset = voice.partition_point(|n| n.start < p.bars[b].start);
@@ -150,8 +151,7 @@ fn ink(p: &Piece, sp: f32, line: &Line, signs: &Signs, b: usize, bottom: f32, ba
         let (x0, x1) = (x(g.from), x(g.to - 1));
         let half = if g.up { 0.55 * sp } else { -0.55 * sp };
         let tied = |i: usize| voice.get(offset + i).is_some_and(|n| n.tied);
-        for i in g.from..g.to {
-            let n = &notes[i];
+        for (i, n) in notes.iter().enumerate().take(g.to).skip(g.from) {
             let tip = g.y0 + g.slope * (x(i) - x0);
             let edge = if g.up { n.pitches.last() } else { n.pitches.first() }.map_or(tip, |q| y(q.step));
             if n.ticks < 48 {
@@ -294,8 +294,8 @@ pub(super) fn place(p: &Piece, sp: f32, line: &Line, signs: &(Signs, Signs), bot
         }
     }
     if !spans.is_empty() {
-        out.row = spans.iter().map(|s| below(&all, s.0 - 0.2 * sp, s.1 + 0.2 * sp)).fold(bottom + 0.9 * sp, f32::max) + 1.35 * sp;
-        all.push([X0, X0, out.row - sp, out.row + 1.1 * sp]);
+        out.row = spans.iter().map(|s| below(&all, s.0 - 0.2 * sp, s.1 + 0.2 * sp)).fold(bottom + 0.9 * sp, f32::max) + 1.55 * sp;
+        all.push([X0, X0, out.row - sp, out.row + 1.0 * sp]);
     }
 
     // first and second endings
@@ -338,7 +338,7 @@ pub(super) fn draw(f: &Frame, c: &mut Canvas, line: &Line, k: &Placed) {
         for (i, w) in line.bars.windows(2).enumerate().filter(|(i, _)| shown(line.first + i)) {
             let l = if i == 0 { x0 } else { x0.max(w[0]) };
             let r = x1.min(w[1]);
-            if l < r {
+            if l + 0.5 * sp < r {
                 for d in [-1.0, 1.0] {
                     c.line(l, k.row + d * open(l), r, k.row + d * open(r), (0.14 * sp).max(1.8), col);
                 }
