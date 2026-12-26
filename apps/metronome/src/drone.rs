@@ -56,7 +56,7 @@ impl Page for DroneSet {
         };
         vec![
             Line::change("Drone", on_off(self.on), "FN2 does the same on the main screen"),
-            Line::change("Sa", self.pitch(), "The note you call Sa"),
+            Line::change("Sa", format!("{}{}", self.pitch(), self.sa / 12 - 1), "The note you call Sa; C4 is middle C"),
             Line::change("Fine tuning", format!("{:+} cents", self.cents), "To match another instrument"),
             Line::change("First string", first, "Pa for most ragas, Ma or Ni when there is no Pa"),
             Line::change("Speed", format!("{} seconds", self.round), "Time for the four strings"),

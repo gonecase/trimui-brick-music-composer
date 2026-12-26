@@ -20,7 +20,9 @@ the original research is in [PLAN.md](../PLAN.md).
 4. Copy `packaging/sight`, change the names in it, and add the app to `tools/build-stock.sh`.
 5. `apps/sight` is the second example. It uses the metronome, song names' random numbers, dates and
    mixed music text from `satb` as a library.
-6. Keep history in an append-only file outside the app folder, one JSON object per line, with a
+6. `apps/metronome` is the third. It brings its own sound engine (`brick_audio::Source`), for sound that has
+   no end or changes while it plays, and menu pages that each feature describes itself (`page.rs`).
+7. Keep history in an append-only file outside the app folder, one JSON object per line, with a
    default for every field. Then any version can read it, and a cut line loses one entry only.
 
 ## The device
