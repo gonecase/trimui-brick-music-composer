@@ -20,20 +20,20 @@ const X1: f32 = W - 24.0;
 /// Seconds for the music to glide to the next line.
 const GLIDE: f32 = 0.3;
 
-const G_CLEF_8VB: char = '\u{E052}';
-const HEAD_WHOLE: char = '\u{E0A2}';
+pub(crate) const G_CLEF_8VB: char = '\u{E052}';
+pub(crate) const HEAD_WHOLE: char = '\u{E0A2}';
 const HEAD_HALF: char = '\u{E0A3}';
 const HEAD_BLACK: char = '\u{E0A4}';
 const DOT: char = '\u{E1E7}';
-const SIGNS: [char; 3] = ['\u{E260}', '\u{E261}', '\u{E262}'];
-const NEUTRAL_CLEF: char = '\u{E069}';
+pub(crate) const SIGNS: [char; 3] = ['\u{E260}', '\u{E261}', '\u{E262}'];
+pub(crate) const NEUTRAL_CLEF: char = '\u{E069}';
 const TUPLET_3: char = '\u{E883}';
 const HEAD_W: f32 = 1.18;
-const WHOLE_W: f32 = 1.688;
+pub(crate) const WHOLE_W: f32 = 1.688;
 const STEM_T: f32 = 0.12;
 const BEAM_T: f32 = 0.5;
 /// Written step of the bottom line (E4), and of the middle one.
-const BOTTOM: i32 = 2;
+pub(crate) const BOTTOM: i32 = 2;
 const MIDDLE: i32 = 6;
 
 /// Text sizes and the edges of the music area.
@@ -64,7 +64,7 @@ impl Metrics {
 }
 
 /// One line of music.
-struct Line {
+pub(crate) struct Line {
     first: usize,
     /// (tick, x) of every note, and the end.
     points: Vec<(u32, f32)>,
@@ -95,7 +95,7 @@ fn room(ticks: u32) -> f32 {
     }
 }
 
-const KEY_STEP: f32 = 1.05;
+pub(crate) const KEY_STEP: f32 = 1.05;
 
 /// Width of a key signature change (sharps or flats, or naturals when going to C).
 fn change_w(from: i8, to: i8) -> f32 {
@@ -109,7 +109,7 @@ fn prefix_w(key: i8, time: bool) -> f32 {
 
 /// Split the piece into lines of at most `most` bars that fit the screen.
 #[allow(clippy::needless_range_loop)]
-fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
+pub(crate) fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
     let (signs, low_signs) = p.accidentals();
     // a sign of the bass needs room before the melody note above it
     let signed = |i: usize| {
@@ -191,7 +191,7 @@ struct Frame<'a> {
     signs: (Signs, Signs),
 }
 
-fn written(step: i32) -> i32 {
+pub(crate) fn written(step: i32) -> i32 {
     step + 7
 }
 
@@ -207,7 +207,7 @@ pub struct Look {
 }
 
 /// Staff space, staff bottom and tab (see `Frame`) for lines that are `block` high.
-fn size(p: &Piece, look: Look, block: f32, line_h: f32) -> (f32, f32, Option<(f32, f32)>) {
+pub(crate) fn size(p: &Piece, look: Look, block: f32, line_h: f32) -> (f32, f32, Option<(f32, f32)>) {
     let shown = look.lines;
     let zoom = look.zoom as f32 / 100.0;
     // as large as the highest and lowest note allow
@@ -880,7 +880,7 @@ fn draw_menu(e: &Trainer, c: &mut Canvas, m: &Metrics) {
 }
 
 /// Text size that fits `s` into `width`, at most `px`.
-fn fit(c: &mut Canvas, px: f32, width: f32, s: &str) -> f32 {
+pub(crate) fn fit(c: &mut Canvas, px: f32, width: f32, s: &str) -> f32 {
     let w = text_w(c, px, s);
     if w > width { px * width / w } else { px }
 }
