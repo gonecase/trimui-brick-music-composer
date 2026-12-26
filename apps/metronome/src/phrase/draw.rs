@@ -2,12 +2,12 @@
 
 use super::edit::{Panel, Tool};
 use super::note::{beat, fill, total, Note, BEAT, NINE};
-use super::{Phrase, Stretch};
+use super::Phrase;
 use crate::page::Now;
 use crate::program::Level;
 use crate::view::{fit, Look};
 use brick_core::{music, ui, ui_bold, Align, Canvas, Rgb};
-use satb::view::{draw_ui_with_music as text, width_ui_with_music as text_w};
+use satb::view::{draw_ui_with_music as text};
 use std::ops::Range;
 
 type Area = (f32, f32, f32, f32);
@@ -306,26 +306,19 @@ pub(super) fn draw(p: &Phrase, c: &mut Canvas, area: Area, look: &Look, now: &No
         _ => {}
     }
     let (x, y, w, h) = area;
-    let route = p.route();
-    let round = now.segment / route.len();
-    let i = now.segment % route.len();
-    let here = route[i];
-    // the engine may still play the phrase as it was before a change
-    let at = now.at.min(here.beats as f64);
-    let tick = (now.playing && !now.lead).then(|| (here.from as f64 + at) % p.loop_beats() as f64 * BEAT as f64);
-
-    let line = look.line_h;
-    let top = if p.parts > 0 { (look.px * 0.6 + 66.0).max(line * 2.0) } else { line };
-    if now.playing {
-        let reading = (round < p.read as usize).then_some(round + 1);
-        draw_speed(p, c, (x, y, w, top), look, (&route, i, at), reading);
-    } else {
+    let tick = (now.playing && !now.lead).then_some(now.at * BEAT as f64);
+    let top = look.line_h;
+    if !now.playing {
         draw_cursor_text(p, c, (x, y, w), look);
+    } else if now.segment < p.read as usize {
+        let s = if p.read == 1 { "Read, it plays next".into() } else { format!("Read, round {} of {}", now.segment + 1, p.read) };
+        let px = fit(c, look.px, w, &s);
+        c.draw_text(ui_bold(), px, x, y, look.theme.accent, &s);
     }
     draw_music(p, c, (x, y + top + 6.0, w, h - top - 6.0), look, now.playing, tick);
 }
 
-/// Where the cursor is and what it stands on; below it the speeds.
+/// Where the cursor is and what it stands on.
 fn draw_cursor_text(p: &Phrase, c: &mut Canvas, (x, y, w): (f32, f32, f32), look: &Look) {
     let t = look.theme;
     let mut s = match (p.selected(), p.notes.get(p.edit.cursor)) {
@@ -347,58 +340,6 @@ fn draw_cursor_text(p: &Phrase, c: &mut Canvas, (x, y, w): (f32, f32, f32), look
     }
     let px = fit(c, look.px, w, &s);
     text(c, x, y, px, t.ink, &s);
-    if p.parts > 0 {
-        let mut s = p.routine();
-        // too long to read when small: name the first blocks
-        while text_w(c, look.px * 0.75, &s) > w {
-            let Some(cut) = s.trim_end_matches(", ...").rfind(", ") else { break };
-            s.truncate(cut);
-            s += ", ...";
-        }
-        let px = fit(c, look.px, w, &s);
-        text(c, x, y + look.line_h, px, t.dim, &s);
-    }
-}
-
-/// The speed now, and the one that comes: big and in colour one beat ahead.
-fn draw_speed(
-    p: &Phrase,
-    c: &mut Canvas,
-    (x, y, w, h): Area,
-    look: &Look,
-    (route, i, at): (&[Stretch], usize, f64),
-    reading: Option<usize>,
-) {
-    let t = look.theme;
-    let mut left = x;
-    let big = 66.0;
-    if p.parts > 0 {
-        left += c.draw_text(ui_bold(), big, x, y, t.ink, &format!("{}%", route[i].speed)) + 28.0;
-        // the next other speed, and the beats until then
-        let mut wait = route[i].beats as f64 - at;
-        let next = (1..route.len()).map(|k| route[(i + k) % route.len()]).find(|s| {
-            let other = s.speed != route[i].speed;
-            wait += if other { 0.0 } else { s.beats as f64 };
-            other
-        });
-        if let Some(next) = next {
-            let beats = wait.ceil().max(1.0) as u32;
-            if beats == 1 {
-                let s = format!("{} {}%", if next.speed > route[i].speed { "faster" } else { "slower" }, next.speed);
-                let sw = ui_bold().measure(big * 0.8, &s);
-                c.rect(x + w - sw - 36.0, y, sw + 36.0, big + 8.0, t.accent);
-                c.draw_text(ui_bold(), big * 0.8, x + w - sw - 18.0, y + 6.0, t.bg, &s);
-                return;
-            }
-            let s = format!("{}% in {beats} beats", next.speed);
-            c.draw_text_aligned(ui(), look.px, x + w, y + h - look.line_h, Align::Right, t.dim, &s);
-        }
-    }
-    if let Some(n) = reading {
-        let s = if p.read == 1 { "Read, it plays next".into() } else { format!("Read, round {n} of {}", p.read) };
-        let px = fit(c, look.px, x + w - left, &s);
-        c.draw_text(ui_bold(), px, left, y, t.accent, &s);
-    }
 }
 
 fn draw_music(p: &Phrase, c: &mut Canvas, (x0, y0, w, h): Area, look: &Look, playing: bool, tick: Option<f64>) {

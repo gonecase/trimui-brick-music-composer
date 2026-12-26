@@ -63,7 +63,7 @@ fn a_page_changes_a_layer() {
     assert_eq!(hits(&l).iter().filter(|h| h.layer == 2 && h.level == Level::Accent).map(|h| h.at).collect::<Vec<_>>(), [0.5]);
     // silence the second hit
     l.change(8, 1);
-    (0..2).for_each(|_| l.change(9, -1));
+    (0..2).for_each(|_| _ = l.press(8));
     assert_eq!(times(&l, 2), [0.0, 0.5, 1.5]);
     assert_eq!(l.lines()[0].value, "your own");
 }
@@ -127,7 +127,8 @@ fn pictures() {
             press(&mut a, &[Start]);
             run(&mut a, &e, secs);
             shot(&mut a, &format!("layers_{name}_{text}"));
-            press(&mut a, &[Fn1, Down, Down, A, Down, Down, Down]);
+            page(&mut a, metronome::app::MenuPage::Layers);
+            row(&mut a, "Accents");
             shot(&mut a, &format!("layers_menu_{name}_{text}"));
         }
     }

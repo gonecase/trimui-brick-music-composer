@@ -58,6 +58,8 @@ the original research is in [PLAN.md](../PLAN.md).
 
 - Group settings in pages, show each page's current state on the first page, and explain the
   chosen row in one line at the bottom.
+- A panel over part of the screen is better than a menu over all of it when a setting changes the picture.
+  Moving through its pages must not change what plays (metronome).
 - Show the version and build time in the menu. Without it, nobody can tell whether the new
   copy is the one running.
 - Learn mode (every press says what it did) replaces a manual, and shows which actions are hard

@@ -1,6 +1,6 @@
 //! A bar of beats: how many, how they are grouped, how loud each is, and the clicks between them.
 
-use crate::page::{add, step, Feature, Line, Now, Page};
+use crate::page::{add, step, After, Feature, Line, Now, Page};
 use crate::program::{Cycle, Hit, Level, Program};
 use crate::sounds::Sound;
 use crate::view::{beat_row, Look};
@@ -20,7 +20,7 @@ pub struct Beat {
     pub parts: u32,
     /// Where the second of two parts comes, in percent of the beat; 50 is even.
     pub swing: u32,
-    /// Beat that "Loudness" changes.
+    /// Beat that "Accents" changes.
     #[serde(skip)]
     pub chosen: usize,
 }
@@ -33,7 +33,16 @@ impl Default for Beat {
     }
 }
 
+/// Said for a line that sets the loudness of what is marked on the screen.
+pub const PICK: &str = "Left/Right choose  \u{00B7}  A louder, softer, silent";
+
 pub const LEVELS: [Option<Level>; 4] = [None, Some(Level::Soft), Some(Level::Normal), Some(Level::Accent)];
+
+/// Accent, normal, soft, silent, and accent again.
+pub fn softer(l: Option<Level>) -> Option<Level> {
+    let i = LEVELS.iter().position(|x| *x == l).unwrap_or(0);
+    LEVELS[(i + LEVELS.len() - 1) % LEVELS.len()]
+}
 
 pub fn level_name(l: Option<Level>) -> &'static str {
     match l {
@@ -112,39 +121,44 @@ impl Page for Beat {
             s => format!("{s}%"),
         };
         vec![
+            Line::pick("Accents", format!("beat {}: {}", self.chosen + 1, level_name(self.beats[self.chosen.min(self.beats.len() - 1)])), PICK),
             Line::change("Beats", self.beats.len().to_string(), "How many beats before it starts again"),
             Line::change("Written as", format!("{}/{}", self.beats.len(), self.unit), "Only the name; the tempo always counts beats"),
             Line::change("Groups", self.sum(), "The first beat of each group gets an accent"),
             Line::change("Clicks", parts, "Softer clicks between the beats"),
             Line::change("Swing", swing, "How late the click between two beats comes"),
-            Line::change("Choose beat", (self.chosen + 1).to_string(), "The beat that the next line changes"),
-            Line::change("Its loudness", level_name(self.beats[self.chosen.min(self.beats.len() - 1)]), "Accent, normal, soft or silent"),
         ]
     }
 
     fn change(&mut self, row: usize, d: i32) {
         let n = self.beats.len() as u32;
         match row {
-            0 => {
+            0 => self.chosen = add(self.chosen as u32, d, 0..=n - 1) as usize,
+            1 => {
                 let n = add(n, d, 1..=16);
                 self.beats = vec![None; n as usize];
                 self.groups = vec![n];
                 self.chosen = self.chosen.min(n as usize - 1);
                 self.accents();
             }
-            1 => self.unit = step(&[2, 4, 8, 16], self.unit, d),
-            2 => {
+            2 => self.unit = step(&[2, 4, 8, 16], self.unit, d),
+            3 => {
                 let all = groupings(n);
                 let i = all.iter().position(|g| *g == self.groups).unwrap_or(0) as i32;
                 self.groups = all[(i + d).clamp(0, all.len() as i32 - 1) as usize].clone();
                 self.accents();
             }
-            3 => self.parts = add(self.parts, d, 1..=9),
-            4 if self.parts == 2 => self.swing = step(&[50, 54, 58, 62, 67, 71, 75], self.swing, d),
-            5 => self.chosen = add(self.chosen as u32, d, 0..=n - 1) as usize,
-            6 => self.beats[self.chosen] = step(&LEVELS, self.beats[self.chosen], d),
+            4 => self.parts = add(self.parts, d, 1..=9),
+            5 if self.parts == 2 => self.swing = step(&[50, 54, 58, 62, 67, 71, 75], self.swing, d),
             _ => {}
         }
+    }
+
+    fn press(&mut self, row: usize) -> After {
+        if row == 0 {
+            self.beats[self.chosen] = softer(self.beats[self.chosen]);
+        }
+        After::Stay
     }
 }
 
@@ -169,7 +183,7 @@ impl Feature for Beat {
     }
 
     fn draw(&self, c: &mut Canvas, area: (f32, f32, f32, f32), look: &Look, now: &Now) {
-        beat_row(c, area, look, &self.beats, &self.groups, now);
+        beat_row(c, area, look, &self.beats, &self.groups, now, (look.row == Some(0)).then_some(self.chosen));
     }
 }
 
@@ -189,10 +203,10 @@ mod tests {
     #[test]
     fn a_page_makes_a_bar() {
         let mut b = Beat::default();
-        (0..3).for_each(|_| b.change(0, 1));
-        b.change(2, 1);
+        (0..3).for_each(|_| b.change(1, 1));
         b.change(3, 1);
         b.change(4, 1);
+        b.change(5, 1);
         let p = b.program(Sound::Click);
         assert_eq!(p.segments[0].beats, 7.0);
         assert_eq!(p.segments[0].hits.len(), 14);

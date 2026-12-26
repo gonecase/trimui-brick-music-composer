@@ -162,7 +162,7 @@ fn drone_and_clicks_do_not_clip() {
         let level = [Level::Accent, Level::Soft, Level::Normal, Level::Soft][i % 4];
         Hit::new(i as f64 / 2.0, Sound::Wood, level)
     });
-    e.set(Program { segments: vec![Segment { beats: 4.0, speed: 1.0, hits: hits.collect() }], again: 0 });
+    e.set(Program { segments: vec![Segment { beats: 4.0, speed: 1.0, hits: hits.collect() }], again: 0, bar: None });
     e.start();
     let mut out = vec![0.0; RATE * 2 * 24];
     e.render(&mut out);

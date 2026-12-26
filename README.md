@@ -75,17 +75,19 @@ Screens are written to `target/snapshots/*.png` for review.
 
 ## Metronome
 
-Opens as a plain click, silent until Start. The menu has the rest:
+Opens as a plain click, silent until Start. FN1 opens a panel over the lower part of the screen; what plays
+stays visible above it and changes at once. L1 / R1 go through its pages. Looking at a page changes nothing:
+A on "Play this", or a change on the page, plays it. A line under a name marks what plays now.
 
-- **Beats and accents:** 1 to 16 beats, groups such as 2+2+3, loudness of each beat, clicks between beats, swing.
+- **Beats:** 1 to 16 beats, groups such as 2+2+3, accents set on the dots themselves (Left / Right, then A), clicks between beats, swing.
 - **Layers:** up to four rhythms in one cycle, such as 3 against 2, and claves.
-- **Carnatic talas:** the 7 suladi talas in 5 jatis and 5 nadais, and the chapu talas, with kalai and eduppu.
+- **Tala:** the 7 suladi talas in 5 jatis and 5 nadais, and the chapu talas, with kalai and eduppu.
   The screen shows the clap, wave or finger. The tempo counts hand beats.
-- **Rhythm phrase:** write a rhythm, or let it generate one from nine one-beat rhythms. "Slow and fast"
-  plays it in blocks, such as 2 bars at 50% of the tempo and 2 bars at 100%, to train bursts.
-- **Practice:** count in, silent rounds, fewer clicks, a tempo that climbs, a timer. Works with all of the above.
+- **Rhythm:** write a rhythm, or let it generate one from nine one-beat rhythms.
+- **Practice:** "Slow and fast" plays in blocks, such as 2 rounds at 50% of the tempo and 2 at 100%, to train
+  bursts; count in, silent rounds, fewer clicks, a tempo that climbs, a timer. Works with all of the above.
 - **Drone:** a modelled tanpura, or recordings if there are any.
-- **Saved setups:** open only when you choose them. "Last session" there has what was set up when you quit.
+- **More:** colours, text size, the buttons, and saved setups. Those open only when you choose them. "Last session" there has what was set up when you quit.
 
 It always opens as the plain click; only the sounds (click, volume, drone) and the look of the screen are set as before.
 
@@ -98,8 +100,8 @@ It always opens as the plain click; only the sounds (click, volume, drone) and t
 | L1 / R1 | click volume |
 | X | next sound |
 | FN2 or Menu + Y | drone |
-| FN1 or Menu + X | menu |
-| Menu | save and quit |
+| FN1 or Menu + X | the panel; there L2 / R2 change the tempo, Start plays, B closes |
+| Menu | save and quit; closes the panel first |
 
 On the rhythm phrase screen these work while it plays. While it is stopped, the buttons write, as in SATB:
 

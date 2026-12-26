@@ -310,7 +310,7 @@ mod tests {
         let seg = |speed| Segment { beats: 2.0, speed, hits: hits.clone() };
         let mut e = Engine::new();
         e.bpm = 120.0;
-        e.set(Program { segments: vec![seg(0.5), seg(1.0)], again: 0 });
+        e.set(Program { segments: vec![seg(0.5), seg(1.0)], again: 0, bar: None });
         e.start();
         near(&starts(&mut e, 3.9), &[0.0, 1.0, 2.0, 2.5, 3.0]);
         assert_eq!(e.status().rounds, 1);

@@ -8,13 +8,6 @@ use metronome::page::Page;
 use metronome::practice::Keep;
 use metronome::saved;
 
-/// Open a page by its line on the first page: 2 beats, 5 phrase, 6 practice, 8 drone, 9 saved.
-fn page(a: &mut metronome::App, row: usize) {
-    press(a, &[Fn1]);
-    (0..row).for_each(|_| press(a, &[Down]));
-    press(a, &[A]);
-}
-
 fn folder(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("metronome-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -26,8 +19,8 @@ fn folder(name: &str) -> std::path::PathBuf {
 fn menu_closes_a_selection_first_and_a_rhythm_is_not_lost() {
     let dir = folder("last");
     let mut a = app().0.with_data(dir.clone());
-    page(&mut a, 5);
-    press(&mut a, &[Fn1, A, B, B]);
+    a.mode = Mode::Phrase;
+    press(&mut a, &[A, B, B]);
     let notes = a.phrase.notes.clone();
     a.input_hold(&[Right]);
     press(&mut a, &[Menu]);
@@ -36,8 +29,8 @@ fn menu_closes_a_selection_first_and_a_rhythm_is_not_lost() {
     assert!(brick_core::App::should_quit(&a));
     let mut a = app().0.with_data(dir.clone());
     assert_eq!(a.mode, Mode::Plain);
-    page(&mut a, 9);
-    press(&mut a, &[Down, A]);
+    page(&mut a, MenuPage::More);
+    press(&mut a, &[A, Down, A]);
     assert_eq!((a.mode, &a.phrase.notes), (Mode::Phrase, &notes));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -82,11 +75,11 @@ fn damaged_setups_are_put_aside() {
 fn speeding_up_counts_from_when_it_is_set() {
     let (mut a, e) = app();
     a.set_bpm(120);
-    page(&mut a, 2);
-    press(&mut a, &[Fn1, Start]);
+    a.mode = Mode::Beat;
+    press(&mut a, &[Start]);
     run(&mut a, &e, 40.0);
-    page(&mut a, 6);
-    press(&mut a, &[Down, Down, Down, Down, Right, Down, Left, Left, Down]);
+    page(&mut a, MenuPage::Practice);
+    press(&mut a, &[Down, Right, Down, Left, Left, Down]);
     (0..8).for_each(|_| press(&mut a, &[Right]));
     assert_eq!((a.practice.climb, a.practice.every, a.practice.top), (1, 1, 160));
     run(&mut a, &e, 0.1);
@@ -95,8 +88,8 @@ fn speeding_up_counts_from_when_it_is_set() {
     let now = a.bpm;
     assert!((128..134).contains(&now), "{now}");
     // another meter goes on from here, and stopping goes back
-    press(&mut a, &[Fn1]);
-    page(&mut a, 2);
+    page(&mut a, MenuPage::Beat);
+    row(&mut a, "Beats");
     press(&mut a, &[Right]);
     run(&mut a, &e, 2.0);
     assert!(a.bpm >= now && a.bpm < now + 4, "{}", a.bpm);
@@ -109,7 +102,7 @@ fn the_timer_counts_from_when_it_is_set() {
     let (mut a, e) = app();
     press(&mut a, &[Start]);
     run(&mut a, &e, 65.0);
-    page(&mut a, 6);
+    page(&mut a, MenuPage::Practice);
     press(&mut a, &[Up, Right]);
     run(&mut a, &e, 58.0);
     assert!(a.status().playing);
@@ -142,7 +135,9 @@ fn fewer_clicks_know_the_bar() {
 #[test]
 fn a_change_does_not_count_in_again() {
     let (mut a, e) = app();
-    page(&mut a, 2);
+    a.mode = Mode::Beat;
+    page(&mut a, MenuPage::Beat);
+    row(&mut a, "Beats");
     a.practice.count_in = 4;
     press(&mut a, &[Start]);
     run(&mut a, &e, 5.5);
@@ -158,15 +153,29 @@ fn the_menu_tells_the_truth() {
     press(&mut a, &[Fn2, Menu]);
     let mut a = app().0.with_data(dir.clone());
     assert_eq!(a.lines(MenuPage::Drone)[0].value, "on with Start");
-    page(&mut a, 8);
+    page(&mut a, MenuPage::Drone);
     press(&mut a, &[Right]);
     assert!(a.drone_on());
     assert_eq!(a.lines(MenuPage::Drone)[0].value, "on");
     // tempo from the first page, also with a rhythm that is being written
-    press(&mut a, &[B]);
-    (0..7).for_each(|_| press(&mut a, &[Up]));
-    press(&mut a, &[Right]);
+    page(&mut a, MenuPage::Click);
+    press(&mut a, &[Down, Right]);
     assert_eq!(a.bpm, 61);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn slow_and_fast_moves_out_of_old_files() {
+    let dir = folder("moved");
+    let block = |speed| format!(r#"{{"count":3,"bars":false,"speed":{speed}}}"#);
+    let blocks = [50, 100, 50, 100, 50, 100].map(block).join(",");
+    let old = format!(r#"{{"name":"old","mode":"phrase","phrase":{{"parts":2,"blocks":[{blocks}]}},"practice":{{"climb":2}}}}"#);
+    std::fs::write(dir.join("saved.json"), format!("[{old}]")).unwrap();
+    std::fs::write(dir.join("last.json"), &old).unwrap();
+    let (list, whole) = saved::load(&dir);
+    for s in [&list[0], &saved::load_last(&dir).unwrap()] {
+        assert_eq!((whole, s.practice.parts, s.practice.climb, s.practice.blocks[0].count), (true, 2, 2, 3));
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

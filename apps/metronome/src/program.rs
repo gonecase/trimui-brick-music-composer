@@ -79,12 +79,14 @@ pub struct Segment {
 pub struct Program {
     pub segments: Vec<Segment>,
     pub again: usize,
+    /// Beats in a bar, if a round can have several bars.
+    pub bar: Option<u32>,
 }
 
 impl Program {
     /// One cycle, over and over.
     pub fn repeat(c: &Cycle) -> Self {
-        Self { segments: vec![c.segment(1.0)], again: 0 }
+        Self { segments: vec![c.segment(1.0)], again: 0, bar: None }
     }
 
     /// Number of segments that play once, before those that repeat.

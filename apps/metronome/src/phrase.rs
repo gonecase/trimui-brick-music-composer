@@ -1,4 +1,4 @@
-//! A rhythm to write, or to have written: it plays round and round, slow and fast in turns.
+//! A rhythm to write, or to have written: it plays round and round.
 
 mod draw;
 mod edit;
@@ -15,29 +15,6 @@ use edit::{Edit, Panel, Tool};
 use generate::{Wish, LEVELS};
 use note::{beat, total, Note, BEAT};
 use serde::{Deserialize, Deserializer, Serialize};
-
-/// A stretch at one speed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Block {
-    /// How many beats, or bars; 0 is the whole phrase.
-    pub count: u32,
-    pub bars: bool,
-    /// Percent of the tempo.
-    pub speed: u32,
-}
-
-impl Default for Block {
-    fn default() -> Self {
-        Self { count: 0, bars: true, speed: 100 }
-    }
-}
-
-/// Bars in a block.
-const LONGEST: u32 = 8;
-const SPEEDS: [u32; 18] = [25, 30, 33, 40, 50, 60, 67, 70, 75, 80, 90, 100, 110, 120, 125, 133, 150, 200];
-/// If blocks and phrase take longer than this to meet again, in beats, the blocks start again with the phrase.
-const MEET: u32 = 128;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -65,10 +42,6 @@ pub struct Phrase {
     /// Rounds with only the click, to read the notes first.
     #[serde(deserialize_with = "within::<_, 0, 4>")]
     pub read: u32,
-    /// How many of the blocks are used; 0 is off.
-    #[serde(deserialize_with = "within::<_, 0, 6>")]
-    pub parts: u32,
-    pub blocks: [Block; 6],
     #[serde(skip)]
     pub(crate) edit: Edit,
 }
@@ -77,7 +50,6 @@ impl Default for Phrase {
     fn default() -> Self {
         let mut notes: Vec<Note> = [1, 4, 1, 0, 1, 4, 5, 0].into_iter().flat_map(beat).collect();
         notes[0].level = Some(Level::Accent);
-        let block = |i: usize| Block { speed: if i.is_multiple_of(2) { 50 } else { 100 }, ..Block::default() };
         Self {
             notes,
             beats: 4,
@@ -88,8 +60,6 @@ impl Default for Phrase {
             volume: 100,
             click: 50,
             read: 0,
-            parts: 0,
-            blocks: std::array::from_fn(block),
             edit: Edit::default(),
         }
     }
@@ -109,58 +79,10 @@ fn not_too_many<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Note>, D::Error> 
     Ok(v)
 }
 
-/// Part of a round at one speed: from which beat of the round, and how long.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Stretch {
-    from: u32,
-    beats: u32,
-    speed: u32,
-}
-
-fn meet(a: u32, b: u32) -> u32 {
-    let (mut x, mut y) = (a, b);
-    while y > 0 {
-        (x, y) = (y, x % y);
-    }
-    a / x * b
-}
-
 impl Phrase {
     /// Whole bars, at least one; what is missing at the end is silent.
     pub fn loop_beats(&self) -> u32 {
         total(&self.notes).div_ceil(self.beats * BEAT).max(1) * self.beats
-    }
-
-    fn block_beats(&self, b: &Block) -> u32 {
-        match b {
-            Block { count: 0, .. } => self.loop_beats(),
-            Block { bars: true, .. } => b.count.min(LONGEST) * self.beats,
-            _ => b.count.min(LONGEST * self.beats),
-        }
-    }
-
-    /// One round: the phrase as often as it takes for the blocks to end with it.
-    fn route(&self) -> Vec<Stretch> {
-        let phrase = self.loop_beats();
-        let blocks = &self.blocks[..self.parts as usize];
-        let sum: u32 = blocks.iter().map(|b| self.block_beats(b)).sum();
-        if sum == 0 {
-            return vec![Stretch { from: 0, beats: phrase, speed: 100 }];
-        }
-        let mut span = meet(phrase, sum);
-        if span > MEET {
-            span = phrase * sum.div_ceil(phrase);
-        }
-        let (mut out, mut from) = (Vec::new(), 0);
-        for b in blocks.iter().cycle() {
-            if from >= span {
-                break;
-            }
-            let beats = self.block_beats(b).min(span - from);
-            out.push(Stretch { from, beats, speed: b.speed.clamp(10, 400) });
-            from += beats;
-        }
-        out
     }
 
     /// The word for note `i`: its place in the beat, or its number among the notes of the beat.
@@ -216,34 +138,15 @@ impl Phrase {
         Wish { bars: self.bars, beats: self.beats, level: self.level, pool: self.nine }
     }
 
-    fn length_name(&self, b: &Block) -> String {
-        match (b.count, b.bars) {
-            (0, _) => "the whole phrase".into(),
-            (1, true) => "1 bar".into(),
-            (n, true) => format!("{n} bars"),
-            (1, false) => "1 beat".into(),
-            (n, false) => format!("{n} beats"),
-        }
-    }
-
-    /// "2 bars at 50%, 2 bars at 100%".
-    fn routine(&self) -> String {
-        let one = |b: &Block| format!("{} at {}%", self.length_name(b), b.speed);
-        self.blocks[..self.parts as usize].iter().map(one).collect::<Vec<_>>().join(", ")
-    }
-
     fn rows(&self) -> Vec<Row> {
         use Row::*;
-        let mut v = vec![New, Bars, Beats, Level, Nine, Sound, Volume, Click, Read, Parts];
-        v.extend((0..self.parts as usize).flat_map(|i| [Length(i), Speed(i)]));
-        v.extend((0..WRITING.len()).map(Help));
-        v
+        vec![New, Bars, Beats, Level, Nine, Sound, Volume, Click, Read]
     }
 
     fn line(&self, row: Row) -> Line {
         let percent = |n: u32| if n == 0 { "off".into() } else { format!("{n}%") };
         match row {
-            Row::New => Line::press("New rhythm", "", "Writes one with the next four lines; Select + B takes it back"),
+            Row::New => Line::press("New rhythm", "", "A writes one with the next four lines, again and again until you like it"),
             Row::Bars => Line::change("Bars to write", self.bars.to_string(), "For the next new rhythm"),
             Row::Beats => Line::change("Beats in a bar", self.beats.to_string(), "Moves the barlines of what is written, too"),
             Row::Level => {
@@ -265,15 +168,6 @@ impl Phrase {
                 };
                 Line::change("Read first", v, "Only clicks while you read; then the rhythm plays")
             }
-            Row::Parts => {
-                let v = if self.parts == 0 { "off".into() } else { format!("{} blocks", self.parts) };
-                Line::change("Slow and fast", v, "Speeds in turn. Practice > Speed up makes 100% climb")
-            }
-            Row::Length(i) => {
-                Line::change(&format!("Block {}", i + 1), self.length_name(&self.blocks[i]), "How long at this speed, from one beat up")
-            }
-            Row::Speed(i) => Line::change(&format!("Block {} speed", i + 1), format!("{}%", self.blocks[i].speed), "50% is half the tempo"),
-            Row::Help(i) => Line::info(WRITING[i].0, WRITING[i].1, "Writing, on the main screen while it is stopped"),
         }
     }
 }
@@ -289,14 +183,10 @@ enum Row {
     Volume,
     Click,
     Read,
-    Parts,
-    Length(usize),
-    Speed(usize),
-    Help(usize),
 }
 
-/// Buttons for writing, shown in the menu.
-const WRITING: [(&str, &str); 14] = [
+/// Buttons for writing, shown in the panel.
+pub const WRITING: [(&str, &str); 14] = [
     ("Left, Right", "note before, after; adds a rest"),
     ("Up, Down", "louder, softer"),
     ("A, B", "add, delete a note"),
@@ -338,17 +228,7 @@ impl Page for Phrase {
             }
             Row::Click => self.click = add(self.click, d * 10, 0..=150),
             Row::Read => self.read = add(self.read, d, 0..=4),
-            // one block alone would be another tempo
-            Row::Parts => self.parts = step(&[0, 2, 3, 4, 5, 6], self.parts, d),
-            Row::Length(i) => {
-                let b = Block { bars: false, count: 1, speed: self.blocks[i].speed };
-                let beats = (1..self.beats).map(|count| Block { count, ..b });
-                let bars = (1..=LONGEST).chain([0]).map(|count| Block { count, bars: true, ..b });
-                let all: Vec<Block> = beats.chain(bars).collect();
-                self.blocks[i] = step(&all, self.blocks[i], d);
-            }
-            Row::Speed(i) => self.blocks[i].speed = step(&SPEEDS, self.blocks[i].speed, d),
-            Row::New | Row::Nine | Row::Help(_) => {}
+            Row::New | Row::Nine => {}
         }
     }
 
@@ -357,11 +237,14 @@ impl Page for Phrase {
             Some(Row::New) => {
                 self.edit.panel = None;
                 self.new_rhythm();
+                After::Stay
             }
-            Some(Row::Nine) => self.edit.panel = Some(Panel::Nine),
-            _ => return After::Stay,
+            Some(Row::Nine) => {
+                self.edit.panel = Some(Panel::Nine);
+                After::Close
+            }
+            _ => After::Stay,
         }
-        After::Close
     }
 }
 
@@ -376,43 +259,28 @@ impl Feature for Phrase {
         let hits = self.hits(own);
         // two voices at once cannot be understood: the rhythm speaks, the beats click
         let sound = if own.speaks() && sound.speaks() { Sound::Click } else { sound };
-        let route = self.route();
-        // a cue must not sound like the rhythm
-        let bell = if own == Sound::Beep { Sound::Claves } else { Sound::Beep };
-        let mut segments = Vec::new();
-        for reading in (0..self.read).map(|_| true).chain([false]) {
-            for (i, s) in route.iter().enumerate() {
-                let mut now = Vec::new();
-                for b in 0..s.beats {
-                    let in_bar = (s.from + b) % self.beats;
-                    let gain = match self.click {
-                        // there must be something to read with
-                        0 if reading => 0.5,
-                        c => c as f32 / 100.0,
-                    };
-                    if gain > 0.0 {
-                        let level = if in_bar == 0 { Level::Accent } else { Level::Normal };
-                        let word = words::said(sound, in_bar as usize, 0, 1);
-                        now.push(Hit { gain, word, layer: 1, beat: Some(in_bar), ..Hit::new(b as f64, sound, level) });
-                    }
-                    if !reading {
-                        let here = &hits[((s.from + b) as usize) % hits.len()];
-                        now.extend(here.iter().map(|h| Hit { at: b as f64 + h.at, ..*h }));
-                    }
+        let round = |reading: bool| {
+            let mut now = Vec::new();
+            for (b, here) in hits.iter().enumerate() {
+                let in_bar = b as u32 % self.beats;
+                let gain = match self.click {
+                    // there must be something to read with
+                    0 if reading => 0.5,
+                    c => c as f32 / 100.0,
+                };
+                if gain > 0.0 {
+                    let level = if in_bar == 0 { Level::Accent } else { Level::Normal };
+                    let word = words::said(sound, in_bar as usize, 0, 1);
+                    now.push(Hit { gain, word, layer: 1, beat: Some(in_bar), ..Hit::new(b as f64, sound, level) });
                 }
-                let next = route[(i + 1) % route.len()].speed;
-                if next != s.speed {
-                    // two soft notes in the last beat: up for faster, down for slower
-                    let (high, low) = ((Level::Accent, 0.22), (Level::Normal, 0.3));
-                    let two = if next > s.speed { [low, high] } else { [high, low] };
-                    for (k, (level, gain)) in two.into_iter().enumerate() {
-                        now.push(Hit { gain, written: true, ..Hit::new((s.beats - 1) as f64 + k as f64 * 0.5, bell, level) });
-                    }
+                if !reading {
+                    now.extend(here.iter().map(|h| Hit { at: b as f64 + h.at, ..*h }));
                 }
-                segments.push(Cycle::new(s.beats as f64, now).segment(s.speed as f64 / 100.0));
             }
-        }
-        Program { segments, again: self.read as usize * route.len() }
+            Cycle::new(hits.len() as f64, now).segment(1.0)
+        };
+        let segments = (0..self.read).map(|_| true).chain([false]).map(round).collect();
+        Program { segments, again: self.read as usize, bar: Some(self.beats) }
     }
 
     fn draw(&self, c: &mut Canvas, area: (f32, f32, f32, f32), look: &Look, now: &Now) {
@@ -437,7 +305,7 @@ impl Feature for Phrase {
         }
         let s = match e.panel {
             Some(Panel::Nine) => "A on or off . Y new rhythm . B close",
-            _ if playing => return None,
+            _ if playing => "Start write again . Up/Down tempo . A tap . FN2 drone . FN1 menu",
             Some(Panel::Tools) => Tool::ALL[e.tool].3,
             None if e.held => "Left/Right select . X bar . A paste . B undo . R2 new . Y tools",
             None if e.anchor.is_some() => "A copy . B cut . X to rests . L2/R2 faster, longer . Y tools",

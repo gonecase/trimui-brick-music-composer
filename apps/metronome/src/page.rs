@@ -1,5 +1,6 @@
 //! Pages of the menu. A feature describes its own; the menu draws all of them in the same way.
 
+use crate::practice::Speed;
 use crate::program::{Hit, Program};
 use crate::sounds::Sound;
 use crate::view::Look;
@@ -22,6 +23,8 @@ pub enum Kind {
     Change,
     /// A does or opens it.
     Press,
+    /// Left and Right choose one of several things on the screen, A changes it.
+    Pick,
     /// Only to read.
     Info,
 }
@@ -33,6 +36,10 @@ impl Line {
 
     pub fn press(label: &str, value: impl Into<String>, hint: &str) -> Self {
         Self { kind: Kind::Press, ..Self::change(label, value, hint) }
+    }
+
+    pub fn pick(label: &str, value: impl Into<String>, hint: &str) -> Self {
+        Self { kind: Kind::Pick, ..Self::change(label, value, hint) }
     }
 
     pub fn info(label: &str, value: impl Into<String>, hint: &str) -> Self {
@@ -53,7 +60,7 @@ pub trait Page {
     fn lines(&self) -> Vec<Line>;
     /// Change line `row` one step up (1) or down (-1); A on a `Change` line is a step up too.
     fn change(&mut self, row: usize, d: i32);
-    /// A on a `Press` line.
+    /// A on a `Press` or `Pick` line.
     fn press(&mut self, _row: usize) -> After {
         After::Stay
     }
@@ -108,6 +115,8 @@ pub struct Now {
     pub at: f64,
     /// Complete rounds since Start.
     pub round: u32,
+    /// "Slow and fast", if it is on.
+    pub speed: Option<Speed>,
 }
 
 /// The next of a list, stopping at its ends.

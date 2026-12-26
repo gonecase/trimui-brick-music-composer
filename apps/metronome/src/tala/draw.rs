@@ -96,14 +96,19 @@ pub fn draw(tala: &Tala, c: &mut Canvas, area: (f32, f32, f32, f32), look: &Look
     let off = t.bg.mix(t.dim, 0.45);
     let blue = t.voices[2];
 
-    let detail = (look.line_h * 2.0 + 24.0).max(124.0);
+    let mut detail = (look.line_h * 2.0 + 24.0).max(124.0);
     let room = h - detail - 12.0;
     let fits = |s: &f32| wrap(&angas, *s, w).filter(|r| r.len() as f32 * row_h(look, *s) <= room);
     let s = (20..=108).rev().map(|s| s as f32).find(|s| fits(s).is_some()).unwrap_or(20.0);
     let rows = fits(&s).unwrap_or_else(|| vec![(0..angas.len()).collect()]);
     let spare = (room - rows.len() as f32 * row_h(look, s)).max(0.0) / (rows.len() + 1) as f32;
+    // above the panel the row of hands can become too small to read: then the present hand has all the room
+    let alone = look.small && s < 44.0;
+    if alone {
+        detail = h;
+    }
     let mut i = 0;
-    for (r, row) in rows.iter().enumerate() {
+    for (r, row) in rows.iter().enumerate().filter(|_| !alone) {
         let cells: usize = row.iter().map(|a| angas[*a].acts.len()).sum();
         let mut cx = x + (w - (cells as f32 + GAP * (row.len() - 1) as f32) * s) / 2.0 + s / 2.0;
         let top = y + spare + r as f32 * (row_h(look, s) + spare);
@@ -137,9 +142,10 @@ pub fn draw(tala: &Tala, c: &mut Canvas, area: (f32, f32, f32, f32), look: &Look
     let acts = angas.iter().flat_map(|a| a.acts.iter().map(|act| (a.name, *act)));
     let Some((anga, act)) = acts.clone().nth(here) else { return };
     c.rect(x, top, w, detail, t.panel);
-    hand(c, x + 62.0, top + detail / 2.0, 48.0, act, [if live { t.accent } else { t.ink }, t.panel.mix(t.dim, 0.45), t.panel]);
-    let left = x + 130.0;
-    let wide = w - 150.0;
+    let size = (detail * 0.39).clamp(48.0, 84.0);
+    hand(c, x + size + 14.0, top + detail / 2.0, size, act, [if live { t.accent } else { t.ink }, t.panel.mix(t.dim, 0.45), t.panel]);
+    let left = x + size * 2.0 + 34.0;
+    let wide = w - size * 2.0 - 54.0;
     let mut end = wide;
     if tala.eduppu != 0 {
         let s = format!("Song {}", tala.eduppu_name());
@@ -153,6 +159,7 @@ pub fn draw(tala: &Tala, c: &mut Canvas, area: (f32, f32, f32, f32), look: &Look
         (_, true) => act.name().into(),
         _ => format!("{anga}: {}", act.name()),
     };
+    let what = if alone && live { format!("{} of {}, {what}", numbers[here] + 1, numbers.len()) } else { what };
     let px = look.px * (end / ui_bold().measure(look.px, &what)).min(1.0);
     c.draw_text(ui_bold(), px, left, top + 10.0, t.ink, &what);
 

@@ -44,10 +44,21 @@ impl Default for Setup {
 /// The setup of the last session, to go back to on purpose.
 const LAST: &str = "last.json";
 
+/// "Slow and fast" was once a part of the phrase.
+fn moved(mut v: serde_json::Value) -> serde_json::Value {
+    let old = |key| v["phrase"].get(key).cloned();
+    if let (Some(parts), Some(blocks), None) = (old("parts"), old("blocks"), v["practice"].get("parts")) {
+        if v["practice"].is_object() {
+            (v["practice"]["parts"], v["practice"]["blocks"]) = (parts, blocks);
+        }
+    }
+    v
+}
+
 fn parse(text: &str) -> Option<(Vec<Setup>, bool)> {
     let all: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
     let n = all.len();
-    let good: Vec<Setup> = all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+    let good: Vec<Setup> = all.into_iter().filter_map(|v| serde_json::from_value(moved(v)).ok()).collect();
     let whole = good.len() == n;
     Some((good, whole))
 }
@@ -81,7 +92,8 @@ pub fn load(dir: &Path) -> (Vec<Setup>, bool) {
 }
 
 pub fn load_last(dir: &Path) -> Option<Setup> {
-    serde_json::from_str(&std::fs::read_to_string(dir.join(LAST)).ok()?).ok()
+    let v = serde_json::from_str(&std::fs::read_to_string(dir.join(LAST)).ok()?).ok()?;
+    serde_json::from_value(moved(v)).ok()
 }
 
 pub fn store_last(dir: &Path, s: &Setup) -> std::io::Result<()> {

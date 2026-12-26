@@ -65,6 +65,10 @@ pub fn draw(s: &Layers, c: &mut Canvas, area: (f32, f32, f32, f32), look: &Look,
             };
             let hx = to_x(hit as f32);
             let rad = size * gap.min(row * 0.75).min(76.0);
+            if look.row == Some(8) && (s.layer, s.hit) == (*i, j) {
+                let half = (gap * 0.48).max(rad + 6.0);
+                c.rect(hx - half, cy - row * 0.46, half * 2.0, row * 0.92, t.voices[2].mix(t.bg, 0.6));
+            }
             if lit {
                 c.circle(hx, cy, rad + 5.0, t.ink);
             }

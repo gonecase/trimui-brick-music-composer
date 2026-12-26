@@ -7,7 +7,8 @@ use common::*;
 use metronome::app::{Menu, MenuPage, Mode};
 use metronome::page::{Feature, Page};
 use metronome::phrase::note::{beat, total, Note, BEAT};
-use metronome::phrase::{Block, Phrase};
+use metronome::practice::{Block, Practice};
+use metronome::phrase::{Phrase};
 use metronome::program::Level;
 use metronome::sounds::Sound;
 use metronome::App;
@@ -164,19 +165,22 @@ fn tempo_buttons_while_it_plays() {
 #[test]
 fn blocks_have_their_speeds() {
     let mut p = Phrase::default();
-    let round = |p: &Phrase| p.program(Sound::Click).segments.iter().map(|s| (s.beats, s.speed)).collect::<Vec<_>>();
-    assert_eq!(round(&p), [(8.0, 1.0)]);
-    line(&mut p, "Slow and fast", 1);
-    assert_eq!(round(&p), [(8.0, 0.5), (8.0, 1.0)]);
-    p.blocks[0] = Block { count: 3, bars: false, speed: 50 };
-    p.blocks[1] = Block { count: 1, bars: false, speed: 100 };
-    assert_eq!(round(&p), [(3.0, 0.5), (1.0, 1.0), (3.0, 0.5), (1.0, 1.0)]);
+    let mut r = Practice::default();
+    let apply = |p: &Phrase, r: &Practice| r.apply(&p.program(Sound::Click), Sound::Click);
+    let round = |p: &Phrase, r: &Practice| apply(p, r).segments.iter().map(|s| (s.beats, s.speed)).collect::<Vec<_>>();
+    assert_eq!(round(&p, &r), [(8.0, 1.0)]);
+    r.parts = 2;
+    assert_eq!(round(&p, &r), [(8.0, 0.5), (8.0, 1.0)]);
+    r.blocks[0] = Block { count: 3, bars: false, speed: 50 };
+    r.blocks[1] = Block { count: 1, bars: false, speed: 100 };
+    assert_eq!(round(&p, &r), [(3.0, 0.5), (1.0, 1.0), (3.0, 0.5), (1.0, 1.0)]);
     // the phrase goes on through the blocks
     p.notes = beat(0).into_iter().chain([Note::default().rest(), Note::default()]).collect();
     p.click = 0;
-    assert_eq!(times(&p, 0, Sound::Wood), [0.0, 2.0]);
+    let wood: Vec<f64> = apply(&p, &r).segments[0].hits.iter().filter(|h| h.sound == Sound::Wood).map(|h| h.at).collect();
+    assert_eq!(wood, [0.0, 2.0]);
     // two quiet notes in the last beat before a change; up, then down
-    let q = p.program(Sound::Click);
+    let q = apply(&p, &r);
     let cue = |i: usize| q.segments[i].hits.iter().filter(|h| h.sound == Sound::Beep).map(|h| (h.at, h.level)).collect::<Vec<_>>();
     assert_eq!(cue(0), [(2.0, Level::Normal), (2.5, Level::Accent)]);
     assert_eq!(cue(1), [(0.0, Level::Accent), (0.5, Level::Normal)]);
@@ -186,8 +190,8 @@ fn blocks_have_their_speeds() {
         p.beats = beats;
         for count in 0..=8 {
             for bars in [true, false] {
-                p.blocks[0] = Block { count, bars, speed: 33 };
-                let q = p.program(Sound::Click);
+                r.blocks[0] = Block { count, bars, speed: 33 };
+                let q = apply(&p, &r);
                 let sum: f64 = q.segments.iter().map(|s| s.beats).sum();
                 assert_eq!(sum as u32 % p.loop_beats(), 0);
                 assert!(q.segments.iter().all(|s| s.beats >= 1.0));
@@ -200,9 +204,9 @@ fn blocks_have_their_speeds() {
 fn the_tempo_really_changes() {
     let (mut a, e) = app();
     a.mode = Mode::Phrase;
-    a.phrase.parts = 2;
-    a.phrase.blocks[0].count = 1;
-    a.phrase.blocks[1].count = 1;
+    a.practice.parts = 2;
+    a.practice.blocks[0].count = 1;
+    a.practice.blocks[1].count = 1;
     a.set_bpm(120);
     press(&mut a, &[Start]);
     // four beats at 60, four at 120
@@ -268,9 +272,10 @@ fn short_and_long_bars() {
 fn new_rhythm_can_be_taken_back() {
     let mut a = open();
     let old = a.phrase.notes.clone();
-    a.menu = Some(Menu { page: MenuPage::Phrase, row: 0, home: 4 });
+    a.menu = Some(Menu { page: MenuPage::Phrase, row: 0 });
     press(&mut a, &[A]);
-    assert!(a.menu.is_none() && total(&a.phrase.notes) == 8 * BEAT && a.phrase.notes != old);
+    assert!(a.menu.is_some() && total(&a.phrase.notes) == 8 * BEAT && a.phrase.notes != old);
+    press(&mut a, &[B]);
     with_select(&mut a, &[B]);
     assert_eq!(a.phrase.notes, old);
     with_select(&mut a, &[R2]);
@@ -294,11 +299,11 @@ fn base_rhythms_can_be_chosen() {
 #[test]
 fn saved_and_damaged() {
     let mut p = Phrase::default();
-    line(&mut p, "Slow and fast", 3);
+    line(&mut p, "Read first", 3);
     line(&mut p, "New rhythm", 0);
     let s = serde_json::to_string(&p).unwrap();
     let q: Phrase = serde_json::from_str(&s).unwrap();
-    assert_eq!((&q.notes, q.parts, q.blocks), (&p.notes, p.parts, p.blocks));
+    assert_eq!((&q.notes, q.read), (&p.notes, p.read));
     assert_eq!(q.program(Sound::Click), p.program(Sound::Click));
     let mut a = open();
     for s in [
@@ -349,7 +354,7 @@ fn any_buttons_in_any_order() {
         }
         let heard: usize = {
             let mut q = p.clone();
-            (q.parts, q.read, q.click) = (0, 0, 0);
+            (q.read, q.click) = (0, 0);
             q.program(Sound::Click).segments[0].hits.len()
         };
         let struck = (0..p.notes.len()).filter(|&k| p.notes[k].level.is_some() && (k == 0 || !p.notes[k - 1].tie)).count();
@@ -394,10 +399,10 @@ fn pictures() {
         press(&mut a, &[Right]);
         shot(&mut a, &format!("phrase_nine{name}"));
         press(&mut a, &[B]);
-        a.phrase.parts = 2;
+        a.practice.parts = 2;
         a.phrase.read = 1;
-        a.phrase.blocks[0] = Block { count: 3, bars: false, speed: 50 };
-        a.phrase.blocks[1] = Block { count: 1, bars: true, speed: 100 };
+        a.practice.blocks[0] = Block { count: 3, bars: false, speed: 50 };
+        a.practice.blocks[1] = Block { count: 1, bars: true, speed: 100 };
         shot(&mut a, &format!("phrase_blocks{name}"));
         a.phrase.notes = metronome::phrase::generate::phrase(
             metronome::phrase::generate::Wish { bars: 8, beats: 4, level: 7, pool: [true; 9] },
@@ -415,9 +420,9 @@ fn pictures() {
         press(&mut a, &[Start]);
         a.phrase.notes.clear();
         shot(&mut a, &format!("phrase_empty{name}"));
-        a.menu = Some(Menu { page: MenuPage::Phrase, row: 0, home: 4 });
+        a.menu = Some(Menu { page: MenuPage::Phrase, row: 0 });
         shot(&mut a, &format!("phrase_menu{name}"));
-        a.menu = Some(Menu { page: MenuPage::Phrase, row: 20, home: 4 });
+        a.menu = Some(Menu { page: MenuPage::Practice, row: 3 });
         shot(&mut a, &format!("phrase_menu2{name}"));
     }
 }

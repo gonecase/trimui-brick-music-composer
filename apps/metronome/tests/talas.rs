@@ -156,6 +156,7 @@ fn pictures() {
         play(Tala { eduppu: -PARTS * 3 / 2, ..tala(Family::Ata, 5) }, 60, 6.1, text, &format!("ata_{text}"));
     }
     let mut a = play(late, 60, 5.1, 160, "adi_wave");
-    press(&mut a, &[Fn1, Down, Down, Down, A, Down, Down, Down, Down, Down]);
+    page(&mut a, metronome::app::MenuPage::Tala);
+    row(&mut a, "Eduppu");
     shot(&mut a, "tala_menu_160");
 }

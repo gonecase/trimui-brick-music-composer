@@ -1,12 +1,12 @@
-//! The app: what is set, what the buttons do, and the menu.
+//! The app: what is set, what the buttons do, and the panel with the settings.
 
 use crate::beat::Beat;
 use crate::drone::DroneSet;
 use crate::engine::{SharedEngine, Status, BPM};
 use crate::layers::Layers;
 use crate::page::{add, count, step, After, Feature, Kind, Line, Now, Page};
-use crate::phrase::Phrase;
-use crate::practice::Practice;
+use crate::phrase::{Phrase, WRITING};
+use crate::practice::{Place, Practice};
 use crate::program::{Cycle, Hit, Level, Program};
 use crate::saved::{self, Setup};
 use crate::sounds::Sound;
@@ -64,9 +64,10 @@ pub enum Mode {
     Phrase,
 }
 
+/// A page of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuPage {
-    Home,
+    Click,
     Beat,
     Layers,
     Tala,
@@ -74,13 +75,15 @@ pub enum MenuPage {
     Practice,
     Sound,
     Drone,
+    More,
+    /// These two open from `More`.
     Saved,
-    Screen,
     Buttons,
 }
 
-/// Pages that a line of the first page opens; the line before them is the plain click.
-const HOME: [MenuPage; 10] = [
+/// The pages that L1 and R1 go through: what plays, then how.
+pub const TABS: [MenuPage; 9] = [
+    MenuPage::Click,
     MenuPage::Beat,
     MenuPage::Layers,
     MenuPage::Tala,
@@ -88,30 +91,35 @@ const HOME: [MenuPage; 10] = [
     MenuPage::Practice,
     MenuPage::Sound,
     MenuPage::Drone,
-    MenuPage::Saved,
-    MenuPage::Screen,
-    MenuPage::Buttons,
+    MenuPage::More,
 ];
 
 impl MenuPage {
     pub fn name(self) -> &'static str {
         match self {
-            MenuPage::Home => "Metronome",
-            MenuPage::Beat => "Beats and accents",
+            MenuPage::Click => "Click",
+            MenuPage::Beat => "Beats",
             MenuPage::Layers => "Layers",
-            MenuPage::Tala => "Carnatic talas",
-            MenuPage::Phrase => "Rhythm phrase",
+            MenuPage::Tala => "Tala",
+            MenuPage::Phrase => "Rhythm",
             MenuPage::Practice => "Practice",
             MenuPage::Sound => "Sound",
             MenuPage::Drone => "Drone",
+            MenuPage::More => "More",
             MenuPage::Saved => "Saved setups",
-            MenuPage::Screen => "Screen",
             MenuPage::Buttons => "Buttons",
         }
     }
 
-    fn mode(self) -> Option<Mode> {
+    /// The tab that is marked while this page is open.
+    pub fn tab(self) -> usize {
+        TABS.iter().position(|t| *t == self).unwrap_or(TABS.len() - 1)
+    }
+
+    /// What plays by this page; None for pages that work with everything.
+    pub fn mode(self) -> Option<Mode> {
         match self {
+            MenuPage::Click => Some(Mode::Plain),
             MenuPage::Beat => Some(Mode::Beat),
             MenuPage::Layers => Some(Mode::Layers),
             MenuPage::Tala => Some(Mode::Tala),
@@ -125,24 +133,17 @@ impl MenuPage {
             MenuPage::Beat => "A bar with accents, groups, clicks between beats and swing",
             MenuPage::Layers => "Several rhythms in one cycle, such as 3 against 2",
             MenuPage::Tala => "All 35 talas in 5 nadais, and the chapu talas",
-            MenuPage::Phrase => "Write or generate a rhythm and practise it slow and fast",
-            MenuPage::Practice => "Count in, silent rounds, speeding up, timer",
-            MenuPage::Sound => "What the click sounds like",
-            MenuPage::Drone => "A tanpura, with or without the click; FN2 turns it on",
-            MenuPage::Saved => "Keep this setup, or open one you kept",
-            MenuPage::Screen => "Colours and text size",
-            MenuPage::Buttons => "What each button does",
-            MenuPage::Home => "",
+            MenuPage::Phrase => "Write or generate a rhythm",
+            _ => "",
         }
     }
 }
 
+/// The open panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Menu {
     pub page: MenuPage,
     pub row: usize,
-    /// Row of the first page to come back to.
-    pub home: usize,
 }
 
 pub struct App {
@@ -156,15 +157,15 @@ pub struct App {
     pub phrase: Phrase,
     pub practice: Practice,
     pub menu: Option<Menu>,
+    /// Where the panel was open the last time.
+    tab: Option<Menu>,
     pub message: String,
     pub saved: Vec<Setup>,
     /// X was pressed once on this saved setup; again deletes it.
     delete: Option<usize>,
     dir: Option<PathBuf>,
-    /// Segments in one round of the feature.
-    segments: usize,
-    /// How many of them play only once, before the first round.
-    once: usize,
+    /// What each segment that plays is.
+    places: Vec<Place>,
     /// Tempo that was set by hand; "speed up" goes back to it at the end.
     base: u32,
     /// Tempo and round from which "speed up" counts, and `Status::swaps` then.
@@ -195,12 +196,12 @@ impl App {
             phrase: Phrase::default(),
             practice: Practice::default(),
             menu: None,
+            tab: None,
             message: String::new(),
             saved: Vec::new(),
             delete: None,
             dir: None,
-            segments: 1,
-            once: 0,
+            places: Vec::new(),
             base: 60,
             from: (60, 0, 0),
             timer: 0.0,
@@ -292,7 +293,7 @@ impl App {
 
     /// The present moment for the feature on the screen.
     pub fn now(&self, s: &Status) -> Now {
-        self.practice.now(s, self.segments, self.once)
+        self.practice.now(s, &self.places)
     }
 
     /// What plays instead of the plain click.
@@ -330,8 +331,8 @@ impl App {
     /// Give the engine everything that is set.
     fn apply(&mut self) {
         let p = self.feature().map_or_else(|| self.plain(), |f| f.program(self.prefs.sound));
-        (self.segments, self.once) = (p.segments.len(), p.once());
-        let p = self.practice.apply(&p, self.prefs.sound);
+        let (p, places) = self.practice.plan(&p, self.prefs.sound);
+        self.places = places;
         let (bpm, volume, drone) = (self.bpm as f64, self.prefs.volume as f32 / 100.0, self.prefs.drone);
         self.with_engine(|e| {
             (e.bpm, e.volume, e.drone.set) = (bpm, volume, drone);
@@ -432,8 +433,7 @@ impl App {
                 return;
             }
             Button::Fn1 => {
-                self.menu = Some(Menu { page: MenuPage::Home, row: 0, home: 0 });
-                return;
+                return self.open_panel();
             }
             Button::Fn2 => return self.drone(),
             Button::Start => return if playing { self.stop() } else { self.start() },
@@ -466,6 +466,35 @@ impl App {
         }
     }
 
+    fn open_panel(&mut self) {
+        let page = TABS.into_iter().find(|t| t.mode() == Some(self.mode)).unwrap_or(MenuPage::Click);
+        self.menu = Some(self.tab.unwrap_or(Menu { page, row: 0 }));
+        self.message = "L1/R1 next page  \u{00B7}  L2/R2 tempo  \u{00B7}  Start plays  \u{00B7}  B closes".into();
+    }
+
+    fn close_panel(&mut self) {
+        self.tab = self.menu.take();
+    }
+
+    /// Seconds until the timer stops it.
+    pub fn time_left(&self, s: &Status) -> Option<u32> {
+        let all = self.practice.minutes as f32 * 60.0;
+        (s.playing && all > 0.0).then(|| (all - (s.seconds - self.timer)).max(0.0).ceil() as u32)
+    }
+
+    /// Rounds until "speed up" adds the next step.
+    pub fn climbs_in(&self, now: &Now) -> Option<u32> {
+        let p = &self.practice;
+        let every = p.every.max(1);
+        let on = now.playing && !now.lead && p.climb > 0 && self.bpm < p.top;
+        on.then(|| every - now.round.saturating_sub(self.from.1) % every)
+    }
+
+    /// Beats in a bar, if a rhythm with bars is set.
+    fn bar(&self) -> Option<u32> {
+        (self.mode == Mode::Phrase).then_some(self.phrase.beats)
+    }
+
     fn set_sound(&mut self, s: Sound) {
         self.prefs.sound = s;
         self.apply();
@@ -473,36 +502,36 @@ impl App {
         self.save();
     }
 
-    // ---- menu --------------------------------------------------------------
+    // ---- panel --------------------------------------------------------------
+
+    /// This page sets something else than what plays now.
+    fn is_other(&self, page: MenuPage) -> bool {
+        page != MenuPage::Click && page.mode().is_some_and(|m| m != self.mode)
+    }
+
+    /// The feature's own line that is chosen, if the panel shows what plays.
+    pub fn chosen_row(&self) -> Option<usize> {
+        self.menu.filter(|m| m.page != MenuPage::Click && m.page.mode() == Some(self.mode)).map(|m| m.row)
+    }
 
     pub fn lines(&self, page: MenuPage) -> Vec<Line> {
+        let own = |lines: Vec<Line>| {
+            let first = self.is_other(page).then(|| Line::press("Play this", "", page.hint()));
+            first.into_iter().chain(lines).collect()
+        };
         match page {
-            MenuPage::Home => {
-                let now = if self.mode == Mode::Plain { "on" } else { "" };
-                let mut v = vec![
-                    Line::press("Plain click", now, "Back to a simple metronome"),
-                    Line::change("Tempo", self.bpm.to_string(), "Beats per minute; hold Left or Right to go on"),
-                ];
-                v.extend(HOME.iter().map(|p| {
-                    let value = match p {
-                        MenuPage::Practice => on_off(self.practice.is_on()).into(),
-                        MenuPage::Sound => self.prefs.sound.name().into(),
-                        MenuPage::Drone => self.drone_state().into(),
-                        MenuPage::Saved => self.saved.len().to_string(),
-                        MenuPage::Screen => self.prefs.theme.clone(),
-                        _ if p.mode() == Some(self.mode) => self.feature().map_or(String::new(), |f| f.title()),
-                        _ => String::new(),
-                    };
-                    Line::press(p.name(), value, p.hint())
-                }));
-                v.push(Line::info("Version", version(), "Which build this is"));
-                v
+            MenuPage::Click => {
+                let now = if self.mode == Mode::Plain { "on" } else { "off, A goes back to it" };
+                vec![
+                    Line::press("Plain click", now, "A simple metronome, without the practice settings"),
+                    Line::change("Tempo", self.bpm.to_string(), "Beats per minute; L2 and R2 change it on every page"),
+                ]
             }
-            MenuPage::Beat => self.beat.lines(),
-            MenuPage::Layers => self.layers.lines(),
-            MenuPage::Tala => self.tala.lines(),
-            MenuPage::Phrase => self.phrase.lines(),
-            MenuPage::Practice => self.practice.lines(),
+            MenuPage::Beat => own(self.beat.lines()),
+            MenuPage::Layers => own(self.layers.lines()),
+            MenuPage::Tala => own(self.tala.lines()),
+            MenuPage::Phrase => own(self.phrase.lines()),
+            MenuPage::Practice => self.practice.lines_for(self.bar()),
             MenuPage::Drone => {
                 let mut v = self.prefs.drone.lines();
                 v[0].value = self.drone_state().into();
@@ -524,11 +553,18 @@ impl App {
                 v.extend(self.saved.iter().map(|s| Line::press(&s.name, "", "A opens it, X deletes it")));
                 v
             }
-            MenuPage::Screen => vec![
+            MenuPage::More => vec![
+                Line::press("Saved setups", self.saved.len().to_string(), "Keep this setup, or open one you kept"),
                 Line::change("Colours", self.prefs.theme.clone(), "Colour theme"),
-                Line::change("Text size", format!("{}%", self.prefs.text), "Size of menus and bars"),
+                Line::change("Text size", format!("{}%", self.prefs.text), "Size of the panel and the bars"),
+                Line::press("Buttons", "", "What each button does"),
+                Line::info("Version", version(), "Which build this is"),
             ],
-            MenuPage::Buttons => BUTTONS.iter().map(|(b, s)| Line::info(b, *s, "On the main screen. A rhythm phrase that is stopped has its own")).collect(),
+            MenuPage::Buttons => {
+                let main = BUTTONS.iter().map(|(b, s)| Line::info(b, *s, "On the main screen, while the panel is closed"));
+                let writing = WRITING.iter().map(|(b, s)| Line::info(b, *s, "Writing a rhythm, on the main screen while it is stopped"));
+                main.chain(writing).collect()
+            }
         }
     }
 
@@ -539,23 +575,26 @@ impl App {
             MenuPage::Tala => self.tala.change(row, d),
             MenuPage::Phrase => self.phrase.change(row, d),
             MenuPage::Practice => {
-                self.practice.change(row, d);
-                match row {
-                    4..=6 => self.climb_from_here(),
-                    7 => self.timer = self.status().seconds,
-                    _ => {}
+                let climb = |p: &Practice| (p.climb, p.every, p.top);
+                let before = self.practice.clone();
+                self.practice.change_for(row, d, self.bar());
+                if climb(&self.practice) != climb(&before) {
+                    self.climb_from_here();
+                }
+                if self.practice.minutes != before.minutes {
+                    self.timer = self.status().seconds;
                 }
             }
-            MenuPage::Home => return self.set_bpm(add(self.bpm, d, 20..=300)),
+            MenuPage::Click => return self.set_bpm(add(self.bpm, d, 20..=300)),
             MenuPage::Drone if row == 0 => return self.drone(),
             MenuPage::Drone => self.prefs.drone.change(row, d),
             MenuPage::Sound if row == 0 => return self.set_sound(step(&Sound::ALL, self.prefs.sound, d)),
             MenuPage::Sound if row == 1 => self.prefs.volume = add(self.prefs.volume, d * 10, 0..=150),
-            MenuPage::Screen if row == 0 => {
+            MenuPage::More if row == 1 => {
                 let n = THEMES.len() as i32;
                 self.prefs.theme = THEMES[(theme_index(&self.prefs.theme) as i32 + d).rem_euclid(n) as usize].name.into();
             }
-            MenuPage::Screen => self.prefs.text = add(self.prefs.text, d * 10, 80..=160),
+            MenuPage::More if row == 2 => self.prefs.text = add(self.prefs.text, d * 10, 80..=160),
             _ => return,
         }
         self.apply();
@@ -564,6 +603,16 @@ impl App {
         } else {
             self.save();
         }
+    }
+
+    /// Play what this page sets. True if something else played before.
+    fn play_page(&mut self, page: MenuPage) -> bool {
+        let other = self.is_other(page);
+        if let (true, Some(mode)) = (other, page.mode()) {
+            self.mode = mode;
+            self.apply();
+        }
+        other
     }
 
     /// Practice settings and the feature start fresh with the plain click.
@@ -623,56 +672,69 @@ impl App {
         self.timer = self.status().seconds;
     }
 
-    fn press(&mut self, m: Menu) {
-        match m.page {
-            MenuPage::Home if m.row == 0 => {
-                self.go_plain();
-                self.menu = None;
-            }
-            MenuPage::Home => {
-                let Some(&page) = HOME.get(m.row.wrapping_sub(2)) else { return };
-                if let Some(mode) = page.mode() {
-                    if self.mode != mode {
-                        self.mode = mode;
-                        self.apply();
-                    }
-                }
-                self.menu = Some(Menu { page, row: 0, home: m.row });
-            }
-            MenuPage::Saved if m.row == 0 => self.keep(),
-            MenuPage::Saved => {
-                let s = if m.row < self.before_saved() { self.last.clone() } else { self.saved.get(m.row - self.before_saved()).cloned() };
+    /// A on a line that opens or does something; returns where the panel is after it.
+    fn press(&mut self, m: Menu) -> Option<Menu> {
+        match (m.page, m.row) {
+            (MenuPage::Click, _) => self.go_plain(),
+            (MenuPage::More, 0) => return Some(Menu { page: MenuPage::Saved, row: 0 }),
+            (MenuPage::More, _) => return Some(Menu { page: MenuPage::Buttons, row: 0 }),
+            (MenuPage::Saved, 0) => self.keep(),
+            (MenuPage::Saved, row) => {
+                let s = if row < self.before_saved() { self.last.clone() } else { self.saved.get(row - self.before_saved()).cloned() };
                 if let Some(s) = s {
                     self.open(s);
                 }
-                self.menu = None;
+                // next time it opens on the page of what plays
+                self.tab = None;
+                return None;
             }
             _ => {
                 let after = self.feature_mut().map_or(After::Stay, |f| f.press(m.row));
                 self.apply();
                 self.preview();
                 if after == After::Close {
-                    self.menu = None;
+                    self.tab = Some(m);
+                    return None;
                 }
             }
         }
+        Some(m)
     }
 
     fn menu_button(&mut self, b: Button) {
         let Some(mut m) = self.menu else { return };
         let lines = self.lines(m.page);
         m.row = m.row.min(lines.len() - 1);
-        let line = &lines[m.row];
+        let kind = lines[m.row].kind;
         let delete = self.delete.take();
+        let turn = match (b, kind) {
+            (Button::Right, Kind::Change | Kind::Pick) | (Button::A, Kind::Change) => 1,
+            (Button::Left, Kind::Change | Kind::Pick) => -1,
+            _ => 0,
+        };
+        let press = b == Button::A && matches!(kind, Kind::Press | Kind::Pick);
+        if (turn != 0 || press) && self.play_page(m.page) {
+            // the line "Play this" is gone now
+            if m.row == 0 {
+                self.menu = Some(m);
+                return;
+            }
+            m.row -= 1;
+        }
         match b {
+            _ if turn != 0 => self.change(m.page, m.row, turn),
+            _ if press => {
+                self.menu = self.press(m);
+                return;
+            }
             Button::Up => m.row = (m.row + lines.len() - 1) % lines.len(),
             Button::Down => m.row = (m.row + 1) % lines.len(),
-            Button::Left | Button::Right if line.kind == Kind::Change => self.change(m.page, m.row, if b == Button::Right { 1 } else { -1 }),
-            Button::A if line.kind == Kind::Change => self.change(m.page, m.row, 1),
-            Button::A if line.kind == Kind::Press => {
-                self.menu = Some(m);
-                return self.press(m);
+            Button::L1 | Button::R1 => {
+                let on = if b == Button::R1 { 1 } else { TABS.len() - 1 };
+                m = Menu { page: TABS[(m.page.tab() + on) % TABS.len()], row: 0 };
             }
+            Button::L2 => self.set_bpm(self.bpm.saturating_sub(5)),
+            Button::R2 => self.set_bpm(self.bpm + 5),
             Button::X if m.page == MenuPage::Saved && m.row >= self.before_saved() => {
                 if delete == Some(m.row) {
                     let gone = self.saved.remove(m.row - self.before_saved());
@@ -683,14 +745,12 @@ impl App {
                     self.message = "Press X again to delete it".into();
                 }
             }
-            Button::B if m.page == MenuPage::Home => {
-                self.menu = None;
-                return;
+            Button::B if matches!(m.page, MenuPage::Saved | MenuPage::Buttons) => {
+                m = Menu { page: MenuPage::More, row: if m.page == MenuPage::Saved { 0 } else { 3 } };
             }
-            Button::B => m = Menu { page: MenuPage::Home, row: m.home, home: m.home },
-            Button::Fn1 => {
-                self.menu = None;
-                return;
+            Button::B | Button::Fn1 | Button::Menu => {
+                self.menu = Some(m);
+                return self.close_panel();
             }
             Button::Fn2 => self.drone(),
             Button::Start => {
@@ -699,10 +759,6 @@ impl App {
                 } else {
                     self.start()
                 }
-            }
-            Button::Menu => {
-                self.save();
-                self.quit = true;
             }
             _ => {}
         }
@@ -716,7 +772,7 @@ fn on_off(on: bool) -> &'static str {
     crate::page::on_off(on)
 }
 
-/// Shown in the menu.
+/// Shown in the panel.
 pub const BUTTONS: [(&str, &str); 10] = [
     ("Start", "start and stop"),
     ("Up, Down", "tempo, one at a time"),
@@ -726,7 +782,7 @@ pub const BUTTONS: [(&str, &str); 10] = [
     ("L1, R1", "click volume"),
     ("X", "next sound"),
     ("FN2 or Menu + Y", "drone"),
-    ("FN1 or Menu + X", "menu"),
+    ("FN1 or Menu + X", "this menu"),
     ("Menu", "quit"),
 ];
 

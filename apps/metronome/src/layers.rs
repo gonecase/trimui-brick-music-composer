@@ -2,8 +2,8 @@
 
 mod draw;
 
-use crate::beat::{level_name, LEVELS};
-use crate::page::{add, on_off, step, Feature, Line, Now, Page};
+use crate::beat::{level_name, softer, PICK};
+use crate::page::{add, on_off, step, After, Feature, Line, Now, Page};
 use crate::program::{Cycle, Hit, Level, Program};
 use crate::sounds::Sound;
 use crate::view::Look;
@@ -38,7 +38,7 @@ pub struct Layer {
 pub struct Layers {
     pub beats: u32,
     pub layers: Vec<Layer>,
-    /// Layer and hit that the menu changes.
+    /// Layer and hit that the panel changes.
     #[serde(skip)]
     pub layer: usize,
     #[serde(skip)]
@@ -171,8 +171,7 @@ impl Page for Layers {
             Line::change("Sound", l.sound.map_or("main sound", Sound::name), "Its own sound, or the main one from the Sound page"),
             Line::change("Volume", format!("{}%", l.volume), "Of this layer"),
             Line::change("Starts", late, "Moves the whole layer in time"),
-            Line::change("Choose hit", format!("{} of {}", s.hit + 1, l.pattern.len()), "The hit that the next line changes"),
-            Line::change("Its loudness", level_name(l.pattern[s.hit]), "Accent, normal, soft or silent"),
+            Line::pick("Accents", format!("hit {} of {}: {}", s.hit + 1, l.pattern.len(), level_name(l.pattern[s.hit])), PICK),
         ]
     }
 
@@ -209,10 +208,18 @@ impl Page for Layers {
                 l.late = step(&all, l.late, d);
             }
             8 => self.hit = add(hit as u32, d, 0..=l.pattern.len() as u32 - 1) as usize,
-            9 => l.pattern[hit] = step(&LEVELS, l.pattern[hit], d),
             _ => {}
         }
         *self = self.fixed();
+    }
+
+    fn press(&mut self, row: usize) -> After {
+        *self = self.fixed();
+        if row == 8 {
+            let level = &mut self.layers[self.layer].pattern[self.hit];
+            *level = softer(*level);
+        }
+        After::Stay
     }
 }
 

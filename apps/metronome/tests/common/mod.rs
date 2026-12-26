@@ -41,3 +41,25 @@ pub fn shot(a: &mut App, name: &str) {
     std::fs::create_dir_all(&dir).unwrap();
     c.save_png(dir.join(format!("metronome_{name}.png"))).unwrap();
 }
+
+/// Open the panel at a page, through the tabs.
+pub fn page(a: &mut App, page: metronome::app::MenuPage) {
+    if a.menu.is_none() {
+        press(a, &[Button::Fn1]);
+    }
+    for _ in 0..9 {
+        if a.menu.unwrap().page == page {
+            break;
+        }
+        press(a, &[Button::R1]);
+    }
+    assert_eq!(a.menu.unwrap().page, page);
+    a.menu = Some(metronome::app::Menu { page, row: 0 });
+}
+
+/// Go to a line of the open page by its name.
+pub fn row(a: &mut App, label: &str) {
+    let m = a.menu.unwrap();
+    let row = a.lines(m.page).iter().position(|l| l.label == label).unwrap_or_else(|| panic!("no line {label}"));
+    a.menu = Some(metronome::app::Menu { row, ..m });
+}
