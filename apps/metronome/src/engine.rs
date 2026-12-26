@@ -215,6 +215,7 @@ fn soft_clip(x: f32) -> f32 {
 
 impl Source for Engine {
     fn render(&mut self, out: &mut [f32]) {
+        self.drone.render(out);
         for frame in out.chunks_exact_mut(2) {
             if self.playing {
                 self.step();
@@ -231,10 +232,9 @@ impl Source for Engine {
                 x += s;
             }
             self.voices.retain(|v| v.pos < v.data.len() && v.fade.is_none_or(|f| f.0 > 0));
-            let (l, r) = self.drone.next();
             let click = x * self.now_volume;
-            frame[0] = soft_clip(click + l);
-            frame[1] = soft_clip(click + r);
+            frame[0] = soft_clip(click + frame[0]);
+            frame[1] = soft_clip(click + frame[1]);
         }
     }
 }
