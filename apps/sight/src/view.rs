@@ -38,18 +38,18 @@ const MIDDLE: i32 = 6;
 
 /// Text sizes and the edges of the music area.
 #[derive(Clone, Copy)]
-struct Metrics {
-    px: f32,
-    line_h: f32,
-    header_h: f32,
-    status_y: f32,
-    learn_y: Option<f32>,
+pub(crate) struct Metrics {
+    pub(crate) px: f32,
+    pub(crate) line_h: f32,
+    pub(crate) header_h: f32,
+    pub(crate) status_y: f32,
+    pub(crate) learn_y: Option<f32>,
     /// Bottom of the music.
-    score_y: f32,
+    pub(crate) score_y: f32,
 }
 
 impl Metrics {
-    fn new(e: &Trainer) -> Self {
+    pub(crate) fn new(e: &Trainer) -> Self {
         let px = 28.0 * e.prefs.text_zoom as f32 / 100.0;
         let line_h = (px * 1.43).round();
         let status_y = H - 20.0 - line_h;
@@ -57,7 +57,7 @@ impl Metrics {
         Self { px, line_h, header_h: (px + 28.0).round(), status_y, learn_y, score_y: learn_y.unwrap_or(status_y) }
     }
 
-    fn dialog(&self) -> (f32, f32, f32, f32) {
+    pub(crate) fn dialog(&self) -> (f32, f32, f32, f32) {
         let bottom = self.learn_y.map_or(732.0, |y| y - 8.0);
         (40.0, 36.0, 944.0, bottom - 36.0)
     }
@@ -804,7 +804,7 @@ fn draw_learn(e: &Trainer, c: &mut Canvas, m: &Metrics) {
 }
 
 /// Frame and title of a dialog; returns the y range for its content.
-fn dialog(c: &mut Canvas, t: &Theme, m: &Metrics, area: (f32, f32, f32, f32), title: &str, hint: &str) -> (f32, f32) {
+pub(crate) fn dialog(c: &mut Canvas, t: &Theme, m: &Metrics, area: (f32, f32, f32, f32), title: &str, hint: &str) -> (f32, f32) {
     let (x, y, w, h) = area;
     c.rect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, t.line);
     c.rect(x, y, w, h, t.panel);
@@ -880,7 +880,7 @@ fn draw_menu(e: &Trainer, c: &mut Canvas, m: &Metrics) {
 }
 
 /// Text size that fits `s` into `width`, at most `px`.
-fn fit(c: &mut Canvas, px: f32, width: f32, s: &str) -> f32 {
+pub(crate) fn fit(c: &mut Canvas, px: f32, width: f32, s: &str) -> f32 {
     let w = text_w(c, px, s);
     if w > width { px * width / w } else { px }
 }
@@ -996,7 +996,7 @@ fn draw_stats(e: &Trainer, c: &mut Canvas, m: &Metrics) {
     }
 }
 
-type Area = (f32, f32, f32, f32);
+pub(crate) type Area = (f32, f32, f32, f32);
 
 /// Map of the course: a row for each grade, a box for each unit, a dot for each step.
 fn stats_course(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom): Area) {
