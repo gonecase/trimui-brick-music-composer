@@ -63,10 +63,11 @@ impl Practice {
             let speed = p.segments[0].speed;
             segments.push(Segment { beats: self.count_in as f64, speed, hits });
         }
-        let again = segments.len();
+        let (once, rounds) = p.segments.split_at(p.once());
+        let again = segments.len() + once.len();
         let round = if self.silent > 0 { self.sounding + self.silent } else { 1 };
-        for i in 0..round {
-            for s in &p.segments {
+        for (i, part) in std::iter::once((0, once)).chain((0..round).map(|i| (i, rounds))) {
+            for s in part {
                 let keep = |h: &&Hit| {
                     let beat = (h.at + 1e-6).floor();
                     let on = (h.at - beat).abs() < 1e-6;
@@ -85,20 +86,25 @@ impl Practice {
         Program { segments, again }
     }
 
-    /// Where a program of `n` segments is, inside the one that `apply` made.
-    pub fn now(&self, s: &Status, n: usize) -> Now {
+    /// Where a program of `n` segments is, inside the one that `apply` made. The first `once` of them
+    /// play only once.
+    pub fn now(&self, s: &Status, n: usize, once: usize) -> Now {
         let lead = self.lead();
         if s.segment < lead {
             return Now { playing: s.playing, lead: s.playing, at: s.at, ..Now::default() };
         }
         let i = s.segment - lead;
+        if i < once {
+            return Now { playing: s.playing, segment: i, at: s.at, ..Now::default() };
+        }
+        let (i, n) = (i - once, (n - once).max(1));
         let round = if self.silent > 0 { self.sounding + self.silent } else { 1 };
-        let here = (i / n.max(1)) as u32;
+        let here = (i / n) as u32;
         Now {
             playing: s.playing,
             lead: false,
             silent: s.playing && self.silent > 0 && here >= self.sounding,
-            segment: i % n.max(1),
+            segment: once + i % n,
             at: s.at,
             round: s.rounds * round + here,
         }
@@ -161,7 +167,7 @@ mod tests {
         let q = p.apply(&Beat::default().program(Sound::Click), Sound::Click);
         assert_eq!((q.segments.len(), q.again), (4, 1));
         assert!(q.segments[3].hits.is_empty() && !q.segments[2].hits.is_empty());
-        let at = |segment, rounds| p.now(&Status { playing: true, segment, rounds, ..Default::default() }, 1);
+        let at = |segment, rounds| p.now(&Status { playing: true, segment, rounds, ..Default::default() }, 1, 0);
         assert!(at(0, 0).lead && at(3, 0).silent && !at(1, 1).silent);
         assert_eq!((at(1, 1).round, at(3, 1).round), (3, 5));
     }

@@ -163,6 +163,8 @@ pub struct App {
     dir: Option<PathBuf>,
     /// Segments in one round of the feature.
     segments: usize,
+    /// How many of them play only once, before the first round.
+    once: usize,
     /// Tempo and round from which "speed up" counts.
     from: (u32, u32),
     taps: Vec<Instant>,
@@ -190,6 +192,7 @@ impl App {
             delete: None,
             dir: None,
             segments: 1,
+            once: 0,
             from: (60, 0),
             taps: Vec::new(),
             last_frame: Instant::now(),
@@ -246,7 +249,7 @@ impl App {
 
     /// The present moment for the feature on the screen.
     pub fn now(&self, s: &Status) -> Now {
-        self.practice.now(s, self.segments)
+        self.practice.now(s, self.segments, self.once)
     }
 
     /// What plays instead of the plain click.
@@ -284,7 +287,7 @@ impl App {
     /// Give the engine everything that is set.
     fn apply(&mut self) {
         let p = self.feature().map_or_else(|| self.plain(), |f| f.program(self.prefs.sound));
-        self.segments = p.segments.len();
+        (self.segments, self.once) = (p.segments.len(), p.once());
         let p = self.practice.apply(&p, self.prefs.sound);
         let (bpm, volume, drone) = (self.bpm as f64, self.prefs.volume as f32 / 100.0, self.prefs.drone);
         self.with_engine(|e| {
@@ -349,7 +352,11 @@ impl App {
     fn preview(&mut self) {
         let hit = self.feature_mut().and_then(|f| f.preview());
         if let Some(h) = hit {
-            self.with_engine(|e| e.preview(h));
+            self.with_engine(|e| {
+                if !e.status().playing {
+                    e.preview(h);
+                }
+            });
         }
     }
 
@@ -364,7 +371,7 @@ impl App {
         });
     }
 
-    fn main_button(&mut self, b: Button) {
+    fn main_button(&mut self, b: Button, input: Input) {
         let playing = self.status().playing;
         match b {
             Button::Menu => {
@@ -380,7 +387,7 @@ impl App {
             Button::Start => return if playing { self.stop() } else { self.start() },
             _ => {}
         }
-        if self.feature_mut().is_some_and(|f| f.button(b, playing)) {
+        if self.feature_mut().is_some_and(|f| f.input(input, playing)) {
             self.apply();
             return self.preview();
         }
@@ -645,13 +652,20 @@ impl brick_core::App for App {
     fn input(&mut self, input: Input) {
         let b = match input {
             Input::Press(b) | Input::Repeat(b) => b,
-            Input::Release(_) => return,
+            Input::Release(_) => {
+                let busy = self.menu.is_some() || self.status().playing;
+                if self.feature_mut().is_some_and(|f| f.input(input, busy)) {
+                    self.apply();
+                    self.preview();
+                }
+                return;
+            }
         };
         self.message.clear();
         if self.menu.is_some() {
             self.menu_button(b);
         } else {
-            self.main_button(b);
+            self.main_button(b, input);
         }
     }
 

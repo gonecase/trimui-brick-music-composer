@@ -3,7 +3,7 @@
 use crate::program::{Hit, Program};
 use crate::sounds::Sound;
 use crate::view::Look;
-use brick_core::{Button, Canvas};
+use brick_core::{Button, Canvas, Input};
 
 /// A line of a page.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -72,11 +72,19 @@ pub trait Feature: Page {
     fn button(&mut self, _b: Button, _playing: bool) -> bool {
         false
     }
+    /// For features that must know if a button is held, repeats or is let go; others need only `button`.
+    /// Under the open menu only releases come here, with `playing` true so that they change nothing.
+    fn input(&mut self, input: Input, playing: bool) -> bool {
+        match input {
+            Input::Press(b) | Input::Repeat(b) => self.button(b, playing),
+            Input::Release(_) => false,
+        }
+    }
     /// Said in the bottom bar.
     fn hints(&self, _playing: bool) -> Option<String> {
         None
     }
-    /// A sound to hear right after a button or a change, such as a new note.
+    /// A sound to hear right after a button or a change, such as a new note; not while it plays.
     fn preview(&mut self) -> Option<Hit> {
         None
     }

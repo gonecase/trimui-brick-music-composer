@@ -83,6 +83,11 @@ impl Program {
         Self { segments: vec![c.segment(1.0)], again: 0 }
     }
 
+    /// Number of segments that play once, before those that repeat.
+    pub fn once(&self) -> usize {
+        if self.again < self.segments.len() { self.again } else { 0 }
+    }
+
     /// The same places in time, so one can take over from the other in the middle.
     pub fn same_shape(&self, o: &Program) -> bool {
         let same = |(a, b): (&Segment, &Segment)| a.beats == b.beats;
