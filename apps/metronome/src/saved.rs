@@ -7,6 +7,7 @@ use crate::phrase::Phrase;
 use crate::practice::Practice;
 use crate::tala::Tala;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::Path;
 
 const FILE: &str = "saved.json";
@@ -40,15 +41,51 @@ impl Default for Setup {
     }
 }
 
-/// The saved setups. A damaged file is put aside, not overwritten.
-pub fn load(dir: &Path) -> Vec<Setup> {
+/// The setup of the last session, to go back to on purpose.
+const LAST: &str = "last.json";
+
+fn parse(text: &str) -> Option<(Vec<Setup>, bool)> {
+    let all: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
+    let n = all.len();
+    let good: Vec<Setup> = all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+    let whole = good.len() == n;
+    Some((good, whole))
+}
+
+/// The saved setups, and false if some could not be read. Then a copy of the file is put aside.
+pub fn load(dir: &Path) -> (Vec<Setup>, bool) {
     let path = dir.join(FILE);
-    let Ok(s) = std::fs::read_to_string(&path) else { return Vec::new() };
-    serde_json::from_str(&s).unwrap_or_else(|e| {
-        log::error!("{}: {e}", path.display());
-        let _ = std::fs::rename(&path, dir.join("saved.damaged.json"));
-        Vec::new()
-    })
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), true),
+        Err(e) => {
+            log::error!("{}: {e}", path.display());
+            Vec::new()
+        }
+    };
+    let (good, whole) = parse(&String::from_utf8_lossy(&bytes)).unwrap_or_default();
+    // a wrong byte inside a name still reads, but the file is not what was written
+    if whole && std::str::from_utf8(&bytes).is_ok() {
+        return (good, true);
+    }
+    let aside = (1..).map(|n| dir.join(format!("saved.damaged-{n}.json"))).find(|p| !p.exists());
+    if let Some(aside) = aside {
+        log::error!("{} is damaged; {} setups read, kept as {}", path.display(), good.len(), aside.display());
+        if let Err(e) = std::fs::rename(&path, &aside) {
+            log::error!("{e}");
+        } else if !good.is_empty() {
+            let _ = store(dir, &good);
+        }
+    }
+    (good, false)
+}
+
+pub fn load_last(dir: &Path) -> Option<Setup> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(LAST)).ok()?).ok()
+}
+
+pub fn store_last(dir: &Path, s: &Setup) -> std::io::Result<()> {
+    write(dir, LAST, &serde_json::to_string_pretty(s)?)
 }
 
 pub fn store(dir: &Path, all: &[Setup]) -> std::io::Result<()> {
@@ -59,6 +96,9 @@ pub fn store(dir: &Path, all: &[Setup]) -> std::io::Result<()> {
 pub fn write(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, text)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    // on the card before the old one goes
+    f.sync_all()?;
     std::fs::rename(tmp, dir.join(name))
 }

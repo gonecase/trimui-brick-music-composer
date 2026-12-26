@@ -1,13 +1,13 @@
 //! The phrase as notes on one line, and the panels over it.
 
 use super::edit::{Panel, Tool};
-use super::note::{beat, fill, Note, BEAT, NINE};
+use super::note::{beat, fill, total, Note, BEAT, NINE};
 use super::{Phrase, Stretch};
 use crate::page::Now;
 use crate::program::Level;
 use crate::view::{fit, Look};
 use brick_core::{music, ui, ui_bold, Align, Canvas, Rgb};
-use satb::view::draw_ui_with_music as text;
+use satb::view::{draw_ui_with_music as text, width_ui_with_music as text_w};
 use std::ops::Range;
 
 type Area = (f32, f32, f32, f32);
@@ -348,7 +348,13 @@ fn draw_cursor_text(p: &Phrase, c: &mut Canvas, (x, y, w): (f32, f32, f32), look
     let px = fit(c, look.px, w, &s);
     text(c, x, y, px, t.ink, &s);
     if p.parts > 0 {
-        let s = p.routine();
+        let mut s = p.routine();
+        // too long to read when small: name the first blocks
+        while text_w(c, look.px * 0.75, &s) > w {
+            let Some(cut) = s.trim_end_matches(", ...").rfind(", ") else { break };
+            s.truncate(cut);
+            s += ", ...";
+        }
         let px = fit(c, look.px, w, &s);
         text(c, x, y + look.line_h, px, t.dim, &s);
     }
@@ -419,7 +425,7 @@ fn draw_music(p: &Phrase, c: &mut Canvas, (x0, y0, w, h): Area, look: &Look, pla
         Some((a, b)) => (p.onset(a), p.onset(b)),
         None => (p.onset(p.edit.cursor), p.onset(p.edit.cursor + 1).max(p.onset(p.edit.cursor) + 1)),
     });
-    let lit = tick.filter(|_| !p.notes.is_empty()).map(|now| {
+    let lit = tick.filter(|now| (*now as u32) < total(&p.notes)).map(|now| {
         let mut a = p.index_at(now as u32);
         let mut b = a;
         while a > 0 && p.notes[a - 1].tie {

@@ -10,7 +10,7 @@ use crate::program::{Cycle, Hit, Level, Program};
 use crate::sounds::Sound;
 use crate::view::Look;
 use crate::words;
-use brick_core::{Canvas, Input};
+use brick_core::{Button, Canvas, Input};
 use edit::{Edit, Panel, Tool};
 use generate::{Wish, LEVELS};
 use note::{beat, total, Note, BEAT};
@@ -190,7 +190,7 @@ impl Phrase {
 
     fn hit(&self, i: usize, at: f64) -> Hit {
         let level = self.notes[i].level.unwrap_or_default();
-        Hit { gain: self.volume as f32 / 100.0, word: self.word(i), ..Hit::new(at, self.sound, level) }
+        Hit { gain: self.volume as f32 / 100.0, word: self.word(i), written: true, ..Hit::new(at, self.sound, level) }
     }
 
     /// Hits of the phrase by beat, each with its place in the beat.
@@ -383,7 +383,7 @@ impl Feature for Phrase {
                     if gain > 0.0 {
                         let level = if in_bar == 0 { Level::Accent } else { Level::Normal };
                         let word = words::said(sound, in_bar as usize, 0, 1);
-                        now.push(Hit { gain, word, layer: 1, ..Hit::new(b as f64, sound, level) });
+                        now.push(Hit { gain, word, layer: 1, beat: Some(in_bar), ..Hit::new(b as f64, sound, level) });
                     }
                     if !reading {
                         let here = &hits[((s.from + b) as usize) % hits.len()];
@@ -396,7 +396,7 @@ impl Feature for Phrase {
                     let (high, low) = ((Level::Accent, 0.22), (Level::Normal, 0.3));
                     let two = if next > s.speed { [low, high] } else { [high, low] };
                     for (k, (level, gain)) in two.into_iter().enumerate() {
-                        now.push(Hit { gain, ..Hit::new((s.beats - 1) as f64 + k as f64 * 0.5, bell, level) });
+                        now.push(Hit { gain, written: true, ..Hit::new((s.beats - 1) as f64 + k as f64 * 0.5, bell, level) });
                     }
                 }
                 segments.push(Cycle::new(s.beats as f64, now).segment(s.speed as f64 / 100.0));
@@ -411,6 +411,12 @@ impl Feature for Phrase {
 
     fn input(&mut self, input: Input, playing: bool) -> bool {
         self.handle(input, playing)
+    }
+
+    fn back(&mut self, b: Button) -> bool {
+        // as in SATB: FN1 closes a panel, Menu ends a selection too
+        let open = self.edit.panel.take().is_some();
+        open || (b == Button::Menu && self.edit.anchor.take().is_some())
     }
 
     fn hints(&self, playing: bool) -> Option<String> {

@@ -37,11 +37,15 @@ pub struct Hit {
     pub word: u8,
     /// Spoken words of one layer cut each other off.
     pub layer: u8,
+    /// Beat of the bar, from 0, for a click whose segment does not begin with a bar.
+    pub beat: Option<u32>,
+    /// Part of a written rhythm or a cue: "Clicks left" does not touch it.
+    pub written: bool,
 }
 
 impl Hit {
     pub fn new(at: f64, sound: Sound, level: Level) -> Self {
-        Self { at, sound, level, gain: 1.0, word: 0, layer: 0 }
+        Self { at, sound, level, gain: 1.0, word: 0, layer: 0, beat: None, written: false }
     }
 }
 

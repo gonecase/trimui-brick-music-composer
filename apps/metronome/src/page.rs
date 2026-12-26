@@ -80,6 +80,10 @@ pub trait Feature: Page {
             Input::Release(_) => false,
         }
     }
+    /// Menu or FN1 on the main screen: close what is open first. True if there was something.
+    fn back(&mut self, _b: Button) -> bool {
+        false
+    }
     /// Said in the bottom bar.
     fn hints(&self, _playing: bool) -> Option<String> {
         None
@@ -114,6 +118,11 @@ pub fn step<T: Copy + PartialEq>(list: &[T], now: T, d: i32) -> T {
 /// A number one step further, within limits.
 pub fn add(now: u32, d: i32, range: std::ops::RangeInclusive<u32>) -> u32 {
     (now as i32 + d).clamp(*range.start() as i32, *range.end() as i32) as u32
+}
+
+/// "1 beat", "2 beats".
+pub fn count(n: u32, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 pub fn on_off(on: bool) -> &'static str {

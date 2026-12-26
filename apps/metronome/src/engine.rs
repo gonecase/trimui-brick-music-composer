@@ -43,6 +43,10 @@ pub struct Status {
     pub since: f32,
     /// Seconds of playing.
     pub seconds: f32,
+    /// Times that another program took over since Start; `rounds` begins again then.
+    pub swaps: u32,
+    /// Another program takes over at the next beat.
+    pub waiting: bool,
 }
 
 pub struct Engine {
@@ -57,6 +61,7 @@ pub struct Engine {
     /// Next hit of the segment.
     hit: usize,
     rounds: u32,
+    swaps: u32,
     total: f64,
     pub bpm: f64,
     /// 1.0 = normal.
@@ -85,6 +90,7 @@ impl Engine {
             at: 0.0,
             hit: 0,
             rounds: 0,
+            swaps: 0,
             total: 0.0,
             bpm: 60.0,
             volume: 1.0,
@@ -125,7 +131,7 @@ impl Engine {
             self.program = Some(p);
         }
         self.rewind();
-        (self.total, self.samples, self.last_hit) = (0.0, 0, None);
+        (self.total, self.samples, self.last_hit, self.swaps) = (0.0, 0, None, 0);
         self.playing = self.program.is_some();
     }
 
@@ -148,6 +154,8 @@ impl Engine {
             bpm: self.bpm * speed,
             since: self.last_hit.map_or(f32::MAX, |n| secs(self.samples - n)),
             seconds: secs(self.samples),
+            swaps: self.swaps,
+            waiting: self.next.is_some(),
         }
     }
 
@@ -189,8 +197,14 @@ impl Engine {
         self.samples += 1;
         let ended = self.at >= beats - 1e-9;
         if self.next.is_some() && (ended || (self.at + 1e-9).floor() > (before + 1e-9).floor()) {
+            // what plays only once, such as a count-in, does not come again
+            let begun = self.segment >= p.once();
             self.program = self.next.take();
             self.rewind();
+            self.swaps += 1;
+            if let (true, Some(p)) = (begun, &self.program) {
+                self.segment = p.once();
+            }
         } else if ended {
             self.at = (self.at - beats).max(0.0);
             self.hit = 0;

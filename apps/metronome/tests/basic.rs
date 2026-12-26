@@ -38,9 +38,9 @@ fn only_sounds_are_remembered() {
     let _ = std::fs::remove_dir_all(&dir);
     let open = || app().0.with_data(dir.clone());
     let mut a = open();
-    press(&mut a, &[X, Fn2, R2, Fn1, Down, A, Right, Fn1, Fn1]);
+    press(&mut a, &[X, Fn2, R2, Fn1, Down, Down, A, Right, Fn1, Fn1]);
     // keep this setup
-    (0..8).for_each(|_| press(&mut a, &[Down]));
+    (0..9).for_each(|_| press(&mut a, &[Down]));
     press(&mut a, &[A, A]);
     assert_eq!(a.saved.len(), 1);
     press(&mut a, &[Menu]);
@@ -60,7 +60,7 @@ fn every_page_opens_and_every_line_changes() {
     for (row, name) in ["beat", "layers", "tala", "phrase", "practice", "sound", "drone", "saved", "screen", "buttons"].iter().enumerate() {
         press(&mut a, &[Fn1]);
         shot(&mut a, "menu_home");
-        (0..=row).for_each(|_| press(&mut a, &[Down]));
+        (0..=row + 1).for_each(|_| press(&mut a, &[Down]));
         press(&mut a, &[A]);
         shot(&mut a, &format!("menu_{name}"));
         for _ in 0..12 {
@@ -72,5 +72,5 @@ fn every_page_opens_and_every_line_changes() {
         }
         shot(&mut a, &format!("main_{name}"));
     }
-    assert_eq!(a.lines(MenuPage::Home).len(), 12);
+    assert_eq!(a.lines(MenuPage::Home).len(), 13);
 }

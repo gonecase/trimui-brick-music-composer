@@ -209,7 +209,8 @@ impl Tala {
     /// Chapu talas: up to three units, and halves.
     fn starts(&self) -> Vec<i32> {
         let mut v: Vec<i32> = if self.chapu() {
-            (0..=6).map(|i| i * PARTS / 2).collect()
+            // a whole cycle away would be sam again
+            (0..=6).map(|i| i * PARTS / 2).filter(|x| *x < self.jati as i32 * PARTS).collect()
         } else {
             let n = self.nadai as i32;
             (0..=n).map(|i| i * PARTS / n).chain([PARTS / 2, PARTS * 3 / 2, PARTS * 2]).collect()

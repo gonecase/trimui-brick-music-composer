@@ -2,7 +2,7 @@
 //! a tempo that climbs, and a timer.
 
 use crate::engine::Status;
-use crate::page::{add, step, Line, Now, Page};
+use crate::page::{add, count, step, Line, Now, Page};
 use crate::program::{Hit, Level, Program, Segment};
 use crate::sounds::Sound;
 use crate::words;
@@ -49,6 +49,20 @@ impl Practice {
         (self.count_in, self.silent, self.keep, self.climb, self.minutes) != (plain.count_in, 0, plain.keep, 0, 0)
     }
 
+    /// Values from a file, moved into their limits.
+    pub fn fixed(self) -> Self {
+        Self {
+            count_in: self.count_in.min(16),
+            sounding: self.sounding.clamp(1, 16),
+            silent: self.silent.min(8),
+            climb: self.climb.min(10),
+            every: self.every.clamp(1, 32),
+            top: self.top.clamp(40, 300),
+            minutes: self.minutes.min(30),
+            keep: self.keep,
+        }
+    }
+
     fn lead(&self) -> usize {
         (self.count_in > 0) as usize
     }
@@ -71,11 +85,13 @@ impl Practice {
                 let keep = |h: &&Hit| {
                     let beat = (h.at + 1e-6).floor();
                     let on = (h.at - beat).abs() < 1e-6;
+                    let beat = h.beat.unwrap_or(beat as u32);
                     match self.keep {
+                        _ if h.written => true,
                         Keep::All => true,
                         Keep::Beats => on,
-                        Keep::Backbeat => on && beat as u32 % 2 == 1,
-                        Keep::First => beat == 0.0 && on,
+                        Keep::Backbeat => on && beat % 2 == 1,
+                        Keep::First => beat == 0 && on,
                     }
                 };
                 let quiet = self.silent > 0 && i >= self.sounding;
@@ -129,14 +145,14 @@ impl Page for Practice {
             Keep::First => "only beat 1",
         };
         vec![
-            Line::change("Count in", off(self.count_in > 0, format!("{} beats", self.count_in)), "Clicks before it starts"),
-            Line::change("Silent rounds", off(self.silent > 0, self.silent.to_string()), "Time goes on without clicks; see if you come back together"),
+            Line::change("Count in", off(self.count_in > 0, count(self.count_in, "beat")), "Clicks before it starts"),
+            Line::change("Silent rounds", off(self.silent > 0, self.silent.to_string()), "Time goes on without clicks. A round is a bar, a cycle or a phrase"),
             Line::change("After", format!("{} with clicks", self.sounding), "Rounds with clicks before the silent ones"),
             Line::change("Clicks left", keep, "Fewer clicks make you keep the time yourself"),
             Line::change("Speed up", off(self.climb > 0, format!("+{} bpm", self.climb)), "The tempo climbs while you play"),
-            Line::change("Every", format!("{} rounds", self.every), "How often it speeds up"),
-            Line::change("Up to", format!("{} bpm", self.top), "It stays at this tempo"),
-            Line::change("Stop after", off(self.minutes > 0, format!("{} minutes", self.minutes)), "A timer for the practice"),
+            Line::change("Every", count(self.every, "round"), "A round is a bar, a cycle or a phrase; four beats of the plain click"),
+            Line::change("Up to", format!("{} bpm", self.top), "It stays at this tempo; begin below it"),
+            Line::change("Stop after", off(self.minutes > 0, count(self.minutes, "minute")), "A timer for the practice"),
         ]
     }
 

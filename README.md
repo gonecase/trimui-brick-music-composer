@@ -85,9 +85,9 @@ Opens as a plain click, silent until Start. The menu has the rest:
   plays it in blocks, such as 2 bars at 50% of the tempo and 2 bars at 100%, to train bursts.
 - **Practice:** count in, silent rounds, fewer clicks, a tempo that climbs, a timer. Works with all of the above.
 - **Drone:** a modelled tanpura, or recordings if there are any.
-- **Saved setups:** open only when you choose them.
+- **Saved setups:** open only when you choose them. "Last session" there has what was set up when you quit.
 
-Only the sounds (click, volume, drone) and the look of the screen are remembered.
+It always opens as the plain click; only the sounds (click, volume, drone) and the look of the screen are set as before.
 
 | Button | Main screen |
 |---|---|

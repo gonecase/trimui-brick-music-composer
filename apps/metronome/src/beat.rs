@@ -72,6 +72,19 @@ fn groupings(n: u32) -> Vec<Vec<u32>> {
 }
 
 impl Beat {
+    /// Values from a file, moved into their limits.
+    pub fn fixed(mut self) -> Self {
+        self.beats.truncate(16);
+        if self.beats.is_empty() {
+            return Self::default();
+        }
+        if self.groups.contains(&0) || self.groups.iter().map(|g| *g as u64).sum::<u64>() != self.beats.len() as u64 {
+            self.groups = vec![self.beats.len() as u32];
+        }
+        (self.parts, self.swing) = (self.parts.clamp(1, 9), self.swing.clamp(50, 75));
+        self
+    }
+
     fn accents(&mut self) {
         let mut start = 0;
         self.beats.fill(Some(Level::Normal));
