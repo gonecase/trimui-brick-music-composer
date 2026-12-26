@@ -1,0 +1,7 @@
+{
+"label":"Metronome",
+"icon":"icon.png",
+"iconsel":"icon.png",
+"launch":"launch.sh",
+"description":"Click, talas, rhythms and drone"
+}

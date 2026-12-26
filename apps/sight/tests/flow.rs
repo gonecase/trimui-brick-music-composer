@@ -972,3 +972,17 @@ fn the_bar_you_start_from_is_never_empty() {
         t.bar = bar;
     }
 }
+
+#[test]
+fn exit_in_the_menu_closes_the_app() {
+    let mut t = Trainer::new(None);
+    press(&mut t, Button::Fn1);
+    while t.menu.unwrap().row() != sight::menu::Row::Exit {
+        press(&mut t, Button::Down);
+    }
+    press(&mut t, Button::Left);
+    press(&mut t, Button::Right);
+    assert!(!t.should_quit(), "only A closes it");
+    press(&mut t, Button::A);
+    assert!(t.should_quit());
+}

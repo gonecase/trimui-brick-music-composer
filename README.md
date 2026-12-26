@@ -12,6 +12,7 @@ crates/brick-audio  note sequencer, recorded guitar, simple tone, metronome
 crates/brick-sdl    SDL2 runner for desktop and device: window, input, audio, dev reload
 apps/satb           SATB sketcher (model, editor, view) + pak/launch.sh
 apps/sight          Sight Trainer (music generator, history, trainer, view)
+apps/metronome      Metronome (engine, talas, layers, rhythm phrases, drone, sounds)
 packaging           stock firmware launchers and icons
 ```
 
@@ -31,6 +32,10 @@ cargo run -p satb -- --scale 0.75
 cargo run -p sight
 ```
 
+```bash
+cargo run --release -p metronome
+```
+
 Keys: arrows = D-pad, `L` A, `K` B, `I` X, `J` Y, `Q`/`E` L1/R1, `1`/`3` L2/R2,
 `Shift` Select, `Enter` Start, `Esc` Menu (save and quit), `Tab` FN1 (menu), `O` FN2. Songs are saved in `data/satb/songs/`.
 
@@ -42,7 +47,7 @@ Needs Docker. The first run downloads NextUI's toolchain (about 825 MB) and Rust
 tools/build-stock.sh
 ```
 
-This builds both apps. Add `satb` or `sight` to build one.
+This builds all apps. Add `satb`, `sight` or `metronome` to build one.
 
 To send one app over Wi-Fi, with SSH on, give the Brick's address and the app's folder:
 
@@ -54,8 +59,8 @@ It checks every file after copying. Without arguments it lists the built apps. D
 card is also open on the computer over USB: that damages the card's index.
 
 Or by card: copy the folders in `dist/stock/Apps` to `Apps` on the SD card, then open the app from the
-Apps menu. (`dist/SATB-stock.zip` and `dist/SightTrainer-stock.zip` have the same files.) Songs, settings and the log of the last
-run (`satb-log.txt`, `sight-log.txt`) are in `Minizart/` on the card; replacing the app keeps them.
+Apps menu. (The zip files in `dist` have the same files.) Songs, settings and the log of the last
+run (`satb-log.txt`, `sight-log.txt`, `metronome-log.txt`) are in `Minizart/` on the card; replacing the app keeps them.
 
 The stock firmware can assign its own actions to FN1 and FN2. If they clash, use Menu + X and
 Menu + Y instead.
@@ -67,6 +72,57 @@ cargo test --workspace
 ```
 
 Screens are written to `target/snapshots/*.png` for review.
+
+## Metronome
+
+Opens as a plain click, silent until Start. FN1 opens a panel over the lower part of the screen; what plays
+stays visible above it and changes at once. L1 / R1 go through its pages. Looking at a page changes nothing:
+A on "Play this", or a change on the page, plays it. A line under a name marks what plays now.
+
+- **Beats:** 1 to 16 beats, groups such as 2+2+3, accents set on the dots themselves (Left / Right, then A), clicks between beats, swing.
+- **Layers:** up to four rhythms in one cycle, such as 3 against 2, and claves.
+- **Tala:** the 7 suladi talas in 5 jatis and 5 nadais, and the chapu talas, with kalai and eduppu.
+  The screen shows the clap, wave or finger. The tempo counts hand beats.
+- **Rhythm:** write a rhythm, or let it generate one from nine one-beat rhythms.
+- **Practice:** "Slow and fast" plays in blocks, such as 2 rounds at 50% of the tempo and 2 at 100%, to train
+  bursts; count in, silent rounds, fewer clicks, a tempo that climbs, a timer. Works with all of the above.
+- **Drone:** a modelled tanpura, or recordings if there are any.
+- **More:** colours, text size, the buttons, Exit, and saved setups. Saved setups open only when you choose them. "Last session" there has what was set up when you quit.
+
+It always opens as the plain click; only the sounds (click, volume, drone) and the look of the screen are set as before.
+
+| Button | Main screen |
+|---|---|
+| Start | start and stop |
+| Up / Down, L2 / R2 | tempo by 1, by 5 |
+| Left / Right | next marking of a mechanical metronome |
+| A | tap the tempo |
+| L1 / R1 | click volume |
+| X | next sound |
+| FN2 or Menu + Y | drone |
+| FN1 or Menu + X | the panel; there L2 / R2 change the tempo, Start plays, B closes |
+| Menu | save and quit; closes the panel first |
+
+On the rhythm phrase screen these work while it plays. While it is stopped, the buttons write, as in SATB:
+
+| Button | Writing a rhythm |
+|---|---|
+| Left / Right | previous / next note; Right on the last adds a rest |
+| A / B | add / delete a note |
+| L2 / R2 | shorter / longer |
+| Up / Down | louder / softer |
+| L1 / R1 | another of the nine rhythms on this beat |
+| X / Y | triplet / dot |
+| Select (tap) | note or rest |
+| Select (hold) + Left / Right, X | select notes, select the bar |
+| Select (hold) + A, B | paste, undo |
+| Select (hold) + R1, L1 | tie, no tie |
+| Select (hold) + R2, Y | new rhythm, tools |
+
+"1 e & a" counts the notes that are played: "1 2 3 4" with the plain click, "1 & a 2 e &" with a rhythm. It speaks with a computer voice made by `tools/voice-computer.sh` on a Mac (for personal use, so it is
+not in git). Better are recordings, and konnakol needs them; claves play for words that are missing. See
+[docs/recording-voice.md](docs/recording-voice.md). `apps/metronome/src/program.rs` is the place to start in
+the code: every feature makes a `Program`, and the engine only plays that.
 
 ## Sight Trainer
 
@@ -84,7 +140,7 @@ decides what comes next: another step of the course, or in free practice the lev
 | L1/R1 | course: step back or on; free practice: lock a position (by level, open, I to XII) |
 | L2/R2 | tempo |
 | FN1, FN2 | menu, progress |
-| Menu | save and quit |
+| Menu | save and quit; so does Exit, the last row of the menu |
 
 ### Course
 
@@ -251,7 +307,7 @@ Text sizes are constants at the top of `apps/satb/src/view.rs`.
 ## Menu (FN1)
 
 The first page lists Song, Key and time, Tools, Chords, Counterpoint, Volume, Playback, View and Help, each
-with its current state, and the version with its build time (to check that a new copy is running). A or Right opens a page, B goes back, FN1 closes the menu from
+with its current state, the version with its build time (to check that a new copy is running), and Exit, which saves and closes the app. A or Right opens a page, B goes back, FN1 closes the menu from
 anywhere. On a page, Up/Down choose a row, Left/Right change it and A runs an action. The
 line at the bottom explains the chosen row. The menu remembers the row last used on each page.
 

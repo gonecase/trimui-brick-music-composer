@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/brick-core", "crates/brick-audio", "crates/brick-sdl", "apps/satb", "apps/sight", "tools/make-guitar"]
+members = ["crates/brick-core", "crates/brick-audio", "crates/brick-sdl", "apps/satb", "apps/sight", "apps/metronome", "tools/make-guitar"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ brick-core = { path = "crates/brick-core" }
 brick-audio = { path = "crates/brick-audio" }
 brick-sdl = { path = "crates/brick-sdl" }
 satb = { path = "apps/satb" }
+sight = { path = "apps/sight" }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 font8x8 = "0.3"
 fontdue = "0.9"

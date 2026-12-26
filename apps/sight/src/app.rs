@@ -1045,11 +1045,14 @@ impl Trainer {
             Button::Select => self.open_today(),
             Button::Fn1 => self.open_menu(),
             Button::Fn2 => self.open_stats(),
-            Button::Menu => {
-                self.save();
-                self.quit = true;
-            }
+            Button::Menu => self.exit(),
         }
+    }
+
+    /// Save and close the app.
+    pub(crate) fn exit(&mut self) {
+        self.save();
+        self.quit = true;
     }
 
     /// Learn mode: what the last button did.
