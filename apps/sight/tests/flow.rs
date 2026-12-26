@@ -521,3 +521,54 @@ fn cold_read_has_one_try() {
     assert!(t.cold.is_none());
     assert_eq!(t.progress.entries.len(), n);
 }
+
+#[test]
+fn drills_from_the_menu_and_from_today() {
+    let d = dir("drill");
+    let (mut t, synth) = trainer(&d);
+    let round = |t: &mut Trainer| {
+        let start = std::time::Instant::now();
+        // answers only count a moment after the screen changed
+        while t.progress.entries.last().is_none_or(|e| e.track != "drill") {
+            press(t, Button::A);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            t.update();
+            assert!(start.elapsed().as_secs() < 60, "never ended");
+        }
+    };
+    press(&mut t, Button::Select);
+    let Some(i) = t.today.items.iter().position(|i| matches!(i.task, sight::coach::Task::Flash(_))) else { panic!("a warm-up") };
+    t.today.row = Some(i);
+    press(&mut t, Button::A);
+    assert!(t.drill.is_some());
+    round(&mut t);
+    let e = t.progress.entries.last().unwrap();
+    assert_eq!((e.right, e.of, e.unit.as_str(), e.rating), (12, 12, "find", 0));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    t.update();
+    press(&mut t, Button::B);
+    assert!(t.drill.is_none(), "{:?}", t.drill.as_ref().map(|d| d.phase()));
+    assert!(t.today.items[i].done);
+    assert!(t.today.row.is_some(), "back to the list");
+    press(&mut t, Button::B);
+    assert_eq!(t.current_place(), Place::default());
+    // the course goes on as before, and the drill does not count as a piece
+    assert_eq!(t.progress.pieces().count(), 0);
+    press(&mut t, Button::Fn1);
+    assert_eq!(t.value(Row::Drill(sight::drills::Kind::Find)), "last time 12 of 12");
+    while !matches!(t.menu.unwrap().row(), Row::Page(sight::menu::Page::Drills)) {
+        press(&mut t, Button::Down);
+    }
+    press(&mut t, Button::A);
+    for _ in 0..3 {
+        press(&mut t, Button::Down);
+    }
+    press(&mut t, Button::A);
+    let drill = t.drill.as_ref().unwrap();
+    assert_eq!(drill.kind, sight::drills::Kind::Hear);
+    // Menu leaves the drill, not the app
+    press(&mut t, Button::Menu);
+    assert!(t.drill.is_none() && !t.should_quit());
+    let mut buf = vec![0.0f32; 4800];
+    synth.lock().unwrap().render(&mut buf);
+}

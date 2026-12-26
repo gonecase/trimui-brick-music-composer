@@ -248,6 +248,10 @@ pub fn draw_music(c: &mut Canvas, p: &Piece, t: &'static Theme, (top, bottom): (
 
 pub fn draw(e: &mut Trainer, c: &mut Canvas) {
     let m = Metrics::new(e);
+    if let Some(d) = &e.drill {
+        d.draw(c, e.theme(), m.px, m.learn_y);
+        return draw_learn(e, c, &m);
+    }
     let shown = if e.tab { 1 } else { e.prefs.lines as usize };
     let look = Look { lines: shown, line_bars: e.prefs.line_bars as usize, tab: e.tab, zoom: e.prefs.notation_zoom };
     let block = (m.score_y - m.header_h - 6.0) / shown as f32;

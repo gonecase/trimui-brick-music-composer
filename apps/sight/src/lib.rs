@@ -4,6 +4,7 @@ pub mod app;
 pub mod coach;
 mod coach_view;
 pub mod course;
+pub mod drill_run;
 pub mod drills;
 pub mod drills_view;
 pub mod facts;

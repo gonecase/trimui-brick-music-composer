@@ -1,6 +1,7 @@
 //! The menu (FN1): pages of settings, worked like the one in SATB.
 
 use crate::course::{STEPS, UNITS};
+use crate::drills::Kind;
 use crate::app::{place_name, Guide, Mode, Trainer, TEMPO_RANGE, VOLUME_MAX, ZOOM_RANGE};
 use crate::music::{key_title, position_name, unlock, Choice, Meter, Strings, MAX_LEVEL};
 use brick_core::{theme_index, Button, THEMES};
@@ -29,6 +30,7 @@ pub enum Row {
     Today,
     Free,
     // drills and test
+    Drill(Kind),
     Cold,
     Aim,
     // course
@@ -103,7 +105,14 @@ impl Page {
             ],
             Page::Practice => &[Row::Level, Row::Position, Row::Second, Row::Strings, Row::Bars, Row::Page(Page::Music)],
             Page::Course => &[Row::Unit, Row::Step],
-            Page::Drills => &[Row::Cold, Row::Aim],
+            Page::Drills => &[
+                Row::Drill(Kind::Find),
+                Row::Drill(Kind::Name),
+                Row::Drill(Kind::Pattern),
+                Row::Drill(Kind::Hear),
+                Row::Cold,
+                Row::Aim,
+            ],
             Page::Reading => &[Row::Tempo, Row::Suggested, Row::Target, Row::Scan, Row::LookAhead, Row::Mark, Row::OtherPosition],
             Page::Music => &[Row::Key, Row::Mode, Row::Modulate, Row::Meter, Row::Accidentals, Row::Doubles],
             Page::Playback => {
@@ -141,6 +150,7 @@ impl Row {
         match self {
             Row::Page(p) => p.name(),
             Row::Today => "Today",
+            Row::Drill(k) => k.name(),
             Row::Cold => "Cold-read test",
             Row::Aim => "Use my weak spots",
             Row::Target => "Fluent tempo",
@@ -192,6 +202,7 @@ impl Row {
     pub fn hint(self) -> &'static str {
         match self {
             Row::Today => "Ten minutes, chosen for you. On the score: Select",
+            Row::Drill(k) => k.about(),
             Row::Cold => "Once a week: one new piece, one try, and a score",
             Row::Aim => "One piece in three has more of what you miss",
             Row::Target => "Read a melody this fast and the unit is fluent. A: use it",
@@ -250,7 +261,7 @@ impl Row {
     }
 
     fn is_page(self) -> bool {
-        matches!(self, Row::Page(_) | Row::Today | Row::Cold | Row::Progress | Row::Controls)
+        matches!(self, Row::Page(_) | Row::Today | Row::Cold | Row::Drill(_) | Row::Progress | Row::Controls)
     }
 
     /// A setting of free practice; needs a new piece when it changes.
@@ -346,6 +357,7 @@ impl Trainer {
                 n => format!("{n} of {} done", self.today.items.len()),
             },
             Row::Page(Page::Drills) => format!("cold read {}", self.cold_when()),
+            Row::Drill(k) => self.drill_last(k),
             Row::Cold => self.cold_when(),
             Row::Aim => on_off(p.aim),
             Row::Target => self.target().map_or("in the course only".into(), |t| t.to_string()),
@@ -494,6 +506,10 @@ impl Trainer {
             (Button::A | Button::Right, Row::Today) => {
                 self.close_menu();
                 self.open_today();
+            }
+            (Button::A | Button::Right, Row::Drill(kind)) => {
+                self.close_menu();
+                self.open_drill(kind, None);
             }
             (Button::A | Button::Right, Row::Cold) => {
                 if crate::coach::cold_wait(&self.progress) == 0 {

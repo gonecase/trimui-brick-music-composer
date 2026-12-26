@@ -3,6 +3,7 @@
 use crate::app::{Mode, Trainer};
 use crate::coach::{self, Task};
 use crate::course::{self, STEPS, UNITS};
+use crate::drills::Kind;
 use crate::facts;
 use crate::progress::{day, Entry};
 use crate::view::{dialog, fit, Metrics};
@@ -66,6 +67,9 @@ impl Trainer {
 
     fn begin(&mut self, task: Task) {
         self.leave();
+        if let Task::Flash(_) = task {
+            return self.open_drill(Kind::Find, Some(task));
+        }
         self.task = Some(task);
         self.new_piece();
         self.message = "Start: read it".into();

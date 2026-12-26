@@ -2,6 +2,7 @@
 
 use crate::course::{self, Place, STEPS, UNITS};
 use crate::coach::{self, Task};
+use crate::drills::Drill;
 use crate::facts::{self, Tag};
 use crate::menu::Menu;
 use crate::music::{compose, generate, key_title, position_name, tempo_for, unlock, Piece, Request, MAX_LEVEL, MAX_POSITION, TPQ};
@@ -13,6 +14,7 @@ use satb::metronome::Metronome;
 use satb::model::{BarSettings, Score};
 use satb::names::Rng;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -48,6 +50,9 @@ pub struct Prefs {
     pub mark: bool,
     /// Now and then write music with what is hard for you.
     pub aim: bool,
+    /// Drills: time for each card in ms, and missed notes for the next round.
+    pub drill_times: BTreeMap<String, u32>,
+    pub weak_notes: Vec<u8>,
     pub request: Request,
     /// Beats per minute; `None` follows the level.
     pub tempo: Option<u32>,
@@ -79,6 +84,8 @@ impl Default for Prefs {
             look_ahead: false,
             mark: true,
             aim: true,
+            drill_times: BTreeMap::new(),
+            weak_notes: Vec::new(),
             request: Request::default(),
             tempo: None,
             theme: THEMES[0].name.into(),
@@ -134,6 +141,10 @@ pub struct Trainer {
     /// Task of today's list that the piece is for.
     pub task: Option<Task>,
     pub today: Today,
+    /// A drill, which has the whole screen; its task, and if a round was finished.
+    pub drill: Option<Drill>,
+    pub(crate) drill_task: Option<Task>,
+    pub(crate) drill_finished: bool,
     /// The piece is a cold read, at this grade.
     pub cold: Option<f32>,
     /// Weak spot that the piece has more of.
@@ -193,6 +204,9 @@ impl Trainer {
             lesson: None,
             task: None,
             today: Today::default(),
+            drill: None,
+            drill_task: None,
+            drill_finished: false,
             cold: None,
             aimed: None,
             pace: 1,
@@ -499,6 +513,16 @@ impl Trainer {
         s.volumes = [self.prefs.music_volume as f32 / 100.0; brick_audio::CHANNELS];
         s.click_volume = self.prefs.metronome.volume as f32 / 100.0;
         s.click_sound = self.prefs.metronome.sound.sound();
+    }
+
+    pub(crate) fn play_events(&self, events: Vec<NoteEvent>) {
+        let Some(mut s) = self.synth.as_ref().and_then(|s| s.lock().ok()) else { return };
+        if events.is_empty() { s.stop() } else { s.play(events) }
+    }
+
+    /// A random number to start a drill with.
+    pub(crate) fn seed(&mut self) -> u64 {
+        self.rng.below(u64::MAX)
     }
 
     pub(crate) fn preview_click(&self) {
@@ -954,10 +978,18 @@ struct Before {
 impl App for Trainer {
     fn input(&mut self, input: Input) {
         let b = match input {
+            // held down, only these go on in a drill
+            Input::Repeat(b) if self.drill.is_some() && !matches!(b, Button::Up | Button::Down) => return,
             Input::Press(b) | Input::Repeat(b) => b,
             Input::Release(_) => return,
         };
         self.message.clear();
+        if self.drill.is_some() {
+            self.drill_input(b);
+            let said = |d: &Drill| crate::drill_run::explain(d, b);
+            self.callout = self.prefs.learn.then(|| (b, self.drill.as_ref().map_or("left the drill".into(), said)));
+            return;
+        }
         let was = Before { rating: self.rating.is_some(), stats: self.stats.is_some(), menu: self.menu.is_some(), today: self.today.row.is_some(), marking: self.marking, run: self.run.is_some() };
         // in learn mode the first press on Menu only explains it
         let on_score = !(was.rating || was.stats || was.menu || was.today || was.marking);
@@ -969,6 +1001,9 @@ impl App for Trainer {
     }
 
     fn update(&mut self) -> bool {
+        if self.drill.is_some() {
+            return self.drill_update();
+        }
         let running = self.run.is_some();
         self.follow();
         if running && self.run.is_none() {
