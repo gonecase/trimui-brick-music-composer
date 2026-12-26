@@ -27,6 +27,8 @@ pub enum Row {
     Page(Page),
     Progress,
     Version,
+    /// Saves and closes the app.
+    Exit,
     Today,
     Free,
     // drills and test
@@ -106,6 +108,7 @@ impl Page {
                 Row::Page(Page::View),
                 Row::Page(Page::Help),
                 Row::Version,
+                Row::Exit,
             ],
             Page::Practice => &[Row::Level, Row::Position, Row::Second, Row::Strings, Row::Bars, Row::Page(Page::Music)],
             Page::Course => &[Row::Unit, Row::Step],
@@ -168,6 +171,7 @@ impl Row {
             Row::OtherPosition => "Same music in",
             Row::Progress => "Progress",
             Row::Version => "Version",
+            Row::Exit => "Exit",
             Row::Level => "Level",
             Row::Position => "Position",
             Row::Second => "Shift to",
@@ -233,6 +237,7 @@ impl Row {
             Row::Page(_) => "Learn mode and all buttons",
             Row::Progress => "Your levels, days and pieces. Shortcut: FN2",
             Row::Version => "Shows whether a new copy of the app is running",
+            Row::Exit => "A saves and closes the app, like Menu on the score",
             Row::Level => "Your answers change it; each position has its own",
             Row::Position => "Lock it to stay there. Shortcut: L1 / R1",
             Row::Second => "With a locked position: every four bars, go there or back",
@@ -419,6 +424,7 @@ impl Trainer {
                 n => format!("{n} pieces"),
             },
             Row::Version => version(),
+            Row::Exit => "save and close".into(),
             Row::Level => {
                 let l = self.level_edit.unwrap_or_else(|| self.current_level());
                 format!("{} of {MAX_LEVEL}", l as u32)
@@ -543,6 +549,7 @@ impl Trainer {
                 self.open_stats();
             }
             (Button::A | Button::Right, Row::Controls) => self.menu = Some(Menu { controls: Some(0), ..m }),
+            (Button::A, Row::Exit) => self.exit(),
             (Button::Left, row) => self.change(row, -1),
             (Button::A | Button::Right, row) => self.change(row, 1),
             _ => {}

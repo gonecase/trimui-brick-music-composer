@@ -138,6 +138,8 @@ fn controls_page() {
     render(&mut e, "satb_controls");
     e.input(Input::Press(Button::B));
     assert!(!e.settings.as_ref().unwrap().help);
+    go(&mut e, Row::Exit);
+    render(&mut e, "satb_exit");
 }
 
 #[test]

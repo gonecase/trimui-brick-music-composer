@@ -1029,7 +1029,7 @@ fn draw_menu(e: &Trainer, c: &mut Canvas, m: &Metrics) {
             c.draw_text_aligned(ui_bold(), m.px, x + w - 32.0, y, Align::Right, t.accent, "\u{203A}");
         } else {
             let vw = text(c, vx + m.px, y, m.px, t.ink, &value);
-            if here && row != Row::Version {
+            if here && !matches!(row, Row::Version | Row::Exit) {
                 c.draw_text(ui_bold(), m.px, vx, y, t.accent, "\u{2039}");
                 c.draw_text(ui_bold(), m.px, vx + m.px * 1.5 + vw, y, t.accent, "\u{203A}");
             }

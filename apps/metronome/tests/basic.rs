@@ -176,3 +176,15 @@ fn any_buttons_on_any_page() {
     press(&mut a, &[B]);
     assert_eq!(a.menu.unwrap().page, MenuPage::More);
 }
+
+#[test]
+fn exit_in_the_panel_closes_the_app() {
+    let (mut a, _) = app();
+    page(&mut a, MenuPage::More);
+    row(&mut a, "Exit");
+    press(&mut a, &[Left, Right]);
+    assert!(!brick_core::App::should_quit(&a), "only A closes it");
+    shot(&mut a, "exit");
+    press(&mut a, &[A]);
+    assert!(brick_core::App::should_quit(&a));
+}

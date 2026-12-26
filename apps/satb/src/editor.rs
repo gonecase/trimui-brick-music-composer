@@ -1008,14 +1008,19 @@ impl Editor {
             Button::Fn1 => self.open_settings(),
             Button::Fn2 if self.score.exercise.solve => self.next_issue(),
             Button::Fn2 => self.cycle_string(),
-            Button::Menu => {
-                self.save();
-                self.quit = true;
-            }
+            Button::Menu => self.exit(),
         }
         if matches!(b, Button::Left | Button::Right | Button::L1 | Button::R1) {
             self.preview_current();
         }
+    }
+}
+
+impl Editor {
+    /// Save and close the app.
+    pub(crate) fn exit(&mut self) {
+        self.save();
+        self.quit = true;
     }
 }
 
@@ -1374,6 +1379,19 @@ mod tests {
         assert!(said(&mut e, Button::Menu).contains("quits"));
         assert!(!e.should_quit());
         e.input(Press(Button::Menu));
+        assert!(e.should_quit());
+    }
+
+    #[test]
+    fn exit_in_the_menu_closes_the_app() {
+        let mut e = Editor::new(Score::empty());
+        e.input(Press(Button::Fn1));
+        go(&mut e, Row::Exit);
+        for b in [Button::Left, Button::Right] {
+            e.input(Press(b));
+        }
+        assert!(!e.should_quit(), "only A closes it");
+        e.input(Press(Button::A));
         assert!(e.should_quit());
     }
 

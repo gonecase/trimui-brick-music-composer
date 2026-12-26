@@ -87,7 +87,7 @@ A on "Play this", or a change on the page, plays it. A line under a name marks w
 - **Practice:** "Slow and fast" plays in blocks, such as 2 rounds at 50% of the tempo and 2 at 100%, to train
   bursts; count in, silent rounds, fewer clicks, a tempo that climbs, a timer. Works with all of the above.
 - **Drone:** a modelled tanpura, or recordings if there are any.
-- **More:** colours, text size, the buttons, and saved setups. Those open only when you choose them. "Last session" there has what was set up when you quit.
+- **More:** colours, text size, the buttons, Exit, and saved setups. Saved setups open only when you choose them. "Last session" there has what was set up when you quit.
 
 It always opens as the plain click; only the sounds (click, volume, drone) and the look of the screen are set as before.
 
@@ -140,7 +140,7 @@ decides what comes next: another step of the course, or in free practice the lev
 | L1/R1 | course: step back or on; free practice: lock a position (by level, open, I to XII) |
 | L2/R2 | tempo |
 | FN1, FN2 | menu, progress |
-| Menu | save and quit |
+| Menu | save and quit; so does Exit, the last row of the menu |
 
 ### Course
 
@@ -307,7 +307,7 @@ Text sizes are constants at the top of `apps/satb/src/view.rs`.
 ## Menu (FN1)
 
 The first page lists Song, Key and time, Tools, Chords, Counterpoint, Volume, Playback, View and Help, each
-with its current state, and the version with its build time (to check that a new copy is running). A or Right opens a page, B goes back, FN1 closes the menu from
+with its current state, the version with its build time (to check that a new copy is running), and Exit, which saves and closes the app. A or Right opens a page, B goes back, FN1 closes the menu from
 anywhere. On a page, Up/Down choose a row, Left/Right change it and A runs an action. The
 line at the bottom explains the chosen row. The menu remembers the row last used on each page.
 

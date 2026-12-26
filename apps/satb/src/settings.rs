@@ -60,6 +60,8 @@ pub enum Row {
     Learn,
     Controls,
     Version,
+    /// Saves and closes the app.
+    Exit,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,6 +95,7 @@ impl Page {
                 Row::Page(Page::View),
                 Row::Page(Page::Help),
                 Row::Version,
+                Row::Exit,
             ],
             Page::Song => &[Row::New, Row::Open, Row::Save, Row::Title, Row::Tempo, Row::TapTempo, Row::Tuning],
             Page::KeyTime => &[Row::Key, Row::Beats, Row::Unit, Row::UpDown],
@@ -200,7 +203,7 @@ impl Settings {
 impl Row {
     /// Rows that do something with A instead of holding a value.
     pub fn is_action(self) -> bool {
-        matches!(self, Row::Page(_) | Row::Save | Row::Open | Row::New | Row::Chords | Row::Tools | Row::Generate | Row::MetronomeOnly | Row::Controls | Row::Version)
+        matches!(self, Row::Page(_) | Row::Save | Row::Open | Row::New | Row::Chords | Row::Tools | Row::Generate | Row::MetronomeOnly | Row::Controls | Row::Version | Row::Exit)
     }
 
     pub fn label(self) -> &'static str {
@@ -216,6 +219,7 @@ impl Row {
             Row::Generate => "Generate cantus",
             Row::UpDown => "Up / Down moves",
             Row::Version => "Version",
+            Row::Exit => "Exit",
             Row::Learn => "Learn mode",
             Row::Beats => "Beats per bar",
             Row::Unit => "Beat unit",
@@ -309,6 +313,7 @@ impl Row {
             Row::Theme => "Colours of the whole app",
             Row::UpDown => "Applies in every song. X still makes sharps and flats",
             Row::Version => "Compare the build time after copying a new version",
+            Row::Exit => "Saves and closes the app, like Menu on the score",
             Row::Learn => "Says on screen what each button did",
             Row::Controls => "What every button does",
         }
@@ -387,6 +392,7 @@ impl Editor {
             Row::Generate => "A write it".to_string(),
             Row::UpDown => if self.in_key { "in the key" } else { "half steps" }.to_string(),
             Row::Version => version(),
+            Row::Exit => "A save and close".to_string(),
             Row::Learn => on(self.learn),
             Row::Beats => bs.beats_per_bar.to_string(),
             Row::Unit => bs.beat_unit.to_string(),
@@ -466,6 +472,7 @@ impl Editor {
             Button::A if st.row() == Row::Title => self.start_title_edit(),
             Button::A if st.row() == Row::Controls => self.settings.as_mut().unwrap().help = true,
             Button::A if st.row() == Row::Save => self.save_now(),
+            Button::A if st.row() == Row::Exit => self.exit(),
             Button::A if st.row() == Row::Chords => self.open_chords(),
             Button::A if st.row() == Row::TapTempo => self.tap_tempo(),
             Button::A if st.row() == Row::MetronomeOnly => {
@@ -544,7 +551,7 @@ impl Editor {
                 return;
             }
             // file actions only run with A
-            Row::Page(_) | Row::Save | Row::Open | Row::New | Row::Chords | Row::Tools | Row::Generate | Row::MetronomeOnly | Row::Version => return,
+            Row::Page(_) | Row::Save | Row::Open | Row::New | Row::Chords | Row::Tools | Row::Generate | Row::MetronomeOnly | Row::Version | Row::Exit => return,
             Row::MainVolume | Row::VoiceVolume(_) => {
                 let v = if let Row::VoiceVolume(v) = row { Some(v) } else { None };
                 let vol = v.map_or(&mut self.volumes.all, |v| &mut self.volumes.voices[v]);

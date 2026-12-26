@@ -423,15 +423,17 @@ impl App {
         });
     }
 
+    /// Save and close the app.
+    fn exit(&mut self) {
+        self.save();
+        self.quit = true;
+    }
+
     fn main_button(&mut self, b: Button, input: Input) {
         let playing = self.status().playing;
         match b {
             Button::Menu | Button::Fn1 if self.feature_mut().is_some_and(|f| f.back(b)) => return,
-            Button::Menu => {
-                self.save();
-                self.quit = true;
-                return;
-            }
+            Button::Menu => return self.exit(),
             Button::Fn1 => {
                 return self.open_panel();
             }
@@ -559,6 +561,7 @@ impl App {
                 Line::change("Text size", format!("{}%", self.prefs.text), "Size of the panel and the bars"),
                 Line::press("Buttons", "", "What each button does"),
                 Line::info("Version", version(), "Which build this is"),
+                Line::press("Exit", "", "Saves and closes the app, like Menu with the panel closed"),
             ],
             MenuPage::Buttons => {
                 let main = BUTTONS.iter().map(|(b, s)| Line::info(b, *s, "On the main screen, while the panel is closed"));
@@ -677,6 +680,7 @@ impl App {
         match (m.page, m.row) {
             (MenuPage::Click, _) => self.go_plain(),
             (MenuPage::More, 0) => return Some(Menu { page: MenuPage::Saved, row: 0 }),
+            (MenuPage::More, 5) => self.exit(),
             (MenuPage::More, _) => return Some(Menu { page: MenuPage::Buttons, row: 0 }),
             (MenuPage::Saved, 0) => self.keep(),
             (MenuPage::Saved, row) => {

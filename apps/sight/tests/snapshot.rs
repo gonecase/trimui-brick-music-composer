@@ -102,6 +102,10 @@ fn menus() {
     let mut t = at(6.0, Request::default(), 8);
     press(&mut t, Button::Fn1);
     render(&mut t, "menu_home");
+    for _ in 0..Page::Home.rows().len() {
+        press(&mut t, Button::Down);
+    }
+    render(&mut t, "menu_exit");
     for (i, row) in Page::Home.rows().iter().enumerate() {
         let sight::menu::Row::Page(p) = row else { continue };
         while t.menu.unwrap().row > 0 {

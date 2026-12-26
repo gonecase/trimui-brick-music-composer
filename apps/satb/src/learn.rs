@@ -196,6 +196,7 @@ impl Editor {
                 Row::Generate if self.settings.is_some() => "asks first, see the message".into(),
                 Row::Generate => "wrote a new cantus, now add your own voice".into(),
                 Row::Save => "saved the song".into(),
+                Row::Exit => "saves and closes the app".into(),
                 Row::New => format!("saved the song and started {}", self.score.title),
                 Row::Open => "opened the song library".into(),
                 Row::MetronomeOnly => "started the click, Start stops it".into(),
