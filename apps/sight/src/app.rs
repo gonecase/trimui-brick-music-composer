@@ -102,7 +102,43 @@ pub enum Mode {
     Listen,
 }
 
-/// A run through the piece.
+/// How much longer the last beat of a "rit." is.
+const SLOWER: f64 = 0.6;
+
+/// Turns ticks into samples and back; at the end of a piece it can get slower and slower.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    samples_per_tick: f64,
+    /// Played ticks where it starts to slow down, and where the music ends.
+    rit: Option<(f64, f64)>,
+}
+
+impl Pace {
+    /// Samples from tick 0 to a tick.
+    fn samples(&self, tick: f64) -> f64 {
+        let more = match self.rit {
+            Some((a, b)) if tick > a => SLOWER * (tick.min(b) - a).powi(2) / (2.0 * (b - a)) + SLOWER * (tick - b).max(0.0),
+            _ => 0.0,
+        };
+        (tick + more) * self.samples_per_tick
+    }
+
+    /// The tick at a number of samples.
+    fn tick(&self, samples: f64) -> f64 {
+        let even = samples / self.samples_per_tick;
+        match self.rit {
+            Some((a, b)) if even > a => {
+                let (late, all) = (even - a, b - a);
+                let t = a + ((1.0 + 2.0 * SLOWER * late / all).sqrt() - 1.0) * all / SLOWER;
+                if t <= b { t } else { b + (even - self.samples(b) / self.samples_per_tick) / (1.0 + SLOWER) }
+            }
+            _ => even,
+        }
+    }
+}
+
+/// A run through the piece. Its times are played ones: they go on where the music on paper
+/// jumps back to repeat something. `Piece::written` gives the place on paper.
 #[derive(Clone, Copy, Debug)]
 pub struct Run {
     pub mode: Mode,
@@ -113,7 +149,7 @@ pub struct Run {
     offset: u64,
     /// Where the count-in starts, in ticks; before it you look over the piece.
     ready: f64,
-    samples_per_tick: f64,
+    pace: Pace,
     /// Last known place, in ticks (below `from` during the count-in).
     pub at: f64,
 }
@@ -462,26 +498,32 @@ impl Trainer {
     pub fn start(&mut self, mode: Mode) {
         // look over a piece before you read it for the first time
         let scan = if mode == Mode::Read && self.tries == 0 { self.prefs.scan } else { 0 };
-        self.run_after(mode, scan, self.piece.total());
+        self.run_after(mode, scan, self.piece.played());
     }
 
     /// Play only the chosen bar.
     fn hear_bar(&mut self) {
-        let end = self.piece.bars[self.bar].start + self.piece.meter.ticks();
+        let end = self.piece.first_played(self.bar) + self.piece.meter.ticks();
         self.run_after(Mode::Listen, 0, end);
     }
 
-    /// Start at the chosen bar and go on to tick `to`.
+    /// Start at the chosen bar, where it is played first, and go on to the played tick `to`.
     fn run_after(&mut self, mode: Mode, scan: u32, to: u32) {
         self.stop();
         self.message.clear();
         let Some(synth) = self.synth.clone() else { return };
-        let first = self.piece.bars[self.bar].start;
+        let order = self.piece.order();
+        let first = self.piece.first_played(self.bar);
         // to listen, do not wait for the upbeat
         let upbeat = mode == Mode::Listen && self.bar == 0 && self.piece.pickup;
         let from = if upbeat { self.piece.notes[1].start } else { first };
         let meter = self.piece.meter;
         let spt = SAMPLE_RATE as f64 * 60.0 / (self.tempo as f64 * meter.pulse() as f64);
+        let played = self.piece.played();
+        let rit = self.piece.marks.rit.map(|t| ((played - (self.piece.total() - t)) as f64, played as f64));
+        let pace = Pace { samples_per_tick: spt, rit };
+        // samples from the first note to a played tick
+        let after = |t: f64| pace.samples(t) - pace.samples(from as f64);
 
         // clicks come from the shared metronome, which counts in ticks of a sixteenth
         let scale = TPQ as f64 / satb::model::TPQ as f64;
@@ -500,7 +542,7 @@ impl Trainer {
             let end = (to - first) as f64 / scale;
             let skip = (from - first) as f64;
             let all = metronome.clicks(&grid, 0, end as u32).into_iter().map(|(t, l)| (t * scale - skip, l));
-            clicks.extend(all.filter(|x| x.0 > -0.01).map(|(t, l)| click(lead + t, l)));
+            clicks.extend(all.filter(|x| x.0 > -0.01).map(|(t, l)| ClickEvent { start: offset + after(from as f64 + t).max(0.0) as u64, level: l }));
         }
 
         let velocity = match (mode, self.prefs.guide) {
@@ -510,25 +552,39 @@ impl Trainer {
         };
         let mut events: Vec<NoteEvent> = Vec::new();
         if velocity > 0.0 {
-            let voices = [&self.piece.notes, &self.piece.bass];
-            let notes = voices.iter().flat_map(|v| v.iter().enumerate().map(move |(i, n)| (v, i, n)));
-            for (voice, i, n) in notes.filter(|(_, _, n)| n.start >= from && n.start < to && !n.tied) {
-                let held: u32 = voice[i + 1..].iter().take_while(|n| n.tied).map(|n| n.ticks).sum();
-                for p in &n.pitches {
-                    events.push(NoteEvent {
-                        start: offset + ((n.start - from) as f64 * spt) as u64,
-                        len: ((n.ticks + held) as f64 * spt * 0.95) as u64,
-                        midi: self.sounding(p.midi),
-                        velocity,
-                        pan: 0.0,
-                        channel: 0,
-                        string: (!self.prefs.octave_up).then_some(p.string),
-                    });
+            let marks = &self.piece.marks;
+            for (k, &bar) in order.iter().enumerate() {
+                // played minus written time in this bar
+                let late = k as i64 * meter.ticks() as i64 - self.piece.bars[bar].start as i64;
+                for (voice, notes) in [(&self.piece.notes, self.piece.in_bar(bar)), (&self.piece.bass, self.piece.bass_in_bar(bar))] {
+                    let melody = std::ptr::eq(voice, &self.piece.notes);
+                    for n in notes.iter().filter(|n| !n.tied && !n.pitches.is_empty()) {
+                        let start = (n.start as i64 + late) as u32;
+                        if start < from || start >= to {
+                            continue;
+                        }
+                        let i = voice.partition_point(|m| m.start <= n.start);
+                        let held: u32 = voice[i..].iter().take_while(|n| n.tied).map(|n| n.ticks).sum();
+                        let (strength, part) = if melody { marks.play(n.start) } else { (if marks.dynamics.is_empty() { 1.0 } else { 0.85 * marks.loudness(n.start) }, 0.95) };
+                        let begin = after(start as f64);
+                        let len = after((start + n.ticks + held) as f64) - begin;
+                        for p in &n.pitches {
+                            events.push(NoteEvent {
+                                start: offset + begin as u64,
+                                len: (len * part as f64) as u64,
+                                midi: self.sounding(p.midi),
+                                velocity: velocity * strength,
+                                pan: 0.0,
+                                channel: 0,
+                                string: (!self.prefs.octave_up).then_some(p.string),
+                            });
+                        }
+                    }
                 }
             }
         }
         // a silent note at the end keeps the clock running to the last beat
-        let end = offset + ((to - from) as f64 * spt) as u64;
+        let end = offset + after(to as f64) as u64;
         events.push(NoteEvent { start: end, len: 1, midi: 60, velocity: 0.0, pan: 0.0, channel: 0, string: None });
         self.apply_sound();
         if let Ok(mut s) = synth.lock() {
@@ -538,7 +594,7 @@ impl Trainer {
             self.tries += 1;
         }
         let ready = from as f64 - count as f64 * scale;
-        self.run = Some(Run { mode, from, to, offset, ready, samples_per_tick: spt, at: from as f64 - lead });
+        self.run = Some(Run { mode, from, to, offset, ready, pace, at: from as f64 - lead });
     }
 
     /// Stop playing, and count what was read.
@@ -548,13 +604,15 @@ impl Trainer {
             s.stop();
         }
         if run.mode == Mode::Read {
-            let ticks = (run.at.min(self.piece.total() as f64) - run.from as f64).max(0.0);
-            for (b, bar) in self.piece.bars.iter().enumerate() {
-                let end = (bar.start + self.piece.meter.ticks()) as f64;
-                self.read[b] |= bar.start >= run.from && end <= run.at + 1.0;
+            let at = run.at.min(run.to as f64);
+            let bar = self.piece.meter.ticks();
+            for (k, &b) in self.piece.order().iter().enumerate() {
+                let start = k as u32 * bar;
+                self.read[b] |= start >= run.from && (start + bar) as f64 <= at + 1.0;
             }
-            self.bars_read += (ticks / self.piece.meter.ticks() as f64).round() as u32;
-            self.seconds += (ticks * run.samples_per_tick / SAMPLE_RATE as f64) as f32;
+            let from = run.from as f64;
+            self.bars_read += ((at - from).max(0.0) / bar as f64).round() as u32;
+            self.seconds += ((run.pace.samples(at.max(from)) - run.pace.samples(from)) / SAMPLE_RATE as f64) as f32;
         }
     }
 
@@ -564,7 +622,8 @@ impl Trainer {
         let position = self.synth.as_ref().and_then(|s| s.lock().ok()).and_then(|s| s.position());
         let end = run.to as f64;
         match position {
-            Some(p) => run.at = run.from as f64 + (p as f64 - run.offset as f64) / run.samples_per_tick,
+            Some(p) if p < run.offset => run.at = run.from as f64 - (run.offset - p) as f64 / run.pace.samples_per_tick,
+            Some(p) => run.at = run.pace.tick(run.pace.samples(run.from as f64) + (p - run.offset) as f64),
             None => run.at = end,
         }
         if run.at >= end {
@@ -626,10 +685,10 @@ impl Trainer {
         }
     }
 
-    /// Place to show: the running position, or the chosen bar.
+    /// Place to show, on paper: the running position, or the chosen bar.
     pub fn here(&self) -> f64 {
         match &self.run {
-            Some(r) => r.at.max(r.from as f64),
+            Some(r) => self.piece.written(r.at.max(r.from as f64)),
             None => self.piece.bars[self.bar].start as f64,
         }
     }
@@ -642,12 +701,12 @@ impl Trainer {
     /// Seconds left to look over the piece.
     pub fn scanning(&self) -> Option<u32> {
         let r = self.run.as_ref().filter(|r| r.at < r.ready - 0.01)?;
-        Some(((r.ready - r.at) * r.samples_per_tick / SAMPLE_RATE as f64).ceil() as u32)
+        Some(((r.ready - r.at) * r.pace.samples_per_tick / SAMPLE_RATE as f64).ceil() as u32)
     }
 
     /// Look-ahead hides the bar you are in. It comes back after it, to check what you played.
     pub fn hidden(&self, bar: usize) -> bool {
-        let reading = |r: &Run| r.mode == Mode::Read && r.at >= r.from as f64 && self.piece.bar_at(r.at as u32) == bar;
+        let reading = |r: &Run| r.mode == Mode::Read && r.at >= r.from as f64 && self.piece.bar_at(self.piece.written(r.at) as u32) == bar;
         self.prefs.look_ahead && self.run.as_ref().is_some_and(reading)
     }
 
@@ -750,7 +809,7 @@ impl Trainer {
                     // seen enough: count in now
                     self.stop();
                     self.tries -= 1;
-                    self.run_after(Mode::Read, 0, self.piece.total());
+                    self.run_after(Mode::Read, 0, self.piece.played());
                     return;
                 }
                 Button::X if self.scanning().is_some() => {
