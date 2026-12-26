@@ -47,10 +47,17 @@ fn bars_read(e: &Entry) -> u32 {
     bars.max(e.missed.len() as u32).min(MOST_BARS)
 }
 
+/// Bars that went wrong. Drills and tests have them only in the facts, and so does the first part
+/// of a piece that was moved to another position.
+fn missed_bars(e: &Entry) -> u32 {
+    let placed = e.facts.iter().filter(|f| f.0.starts_with("pos:")).fold(0u32, |a, f| a.saturating_add(f.1[1]));
+    placed.max(e.missed.len() as u32)
+}
+
 /// Part of the bars that was missed, if the user marked them.
 fn missed_part(e: &Entry) -> Option<f32> {
     let bars = bars_read(e);
-    (e.marked && bars > 0).then(|| (e.missed.len() as f32 / bars as f32).min(1.0))
+    (e.marked && bars > 0).then(|| (missed_bars(e) as f32 / bars as f32).min(1.0))
 }
 
 // ---- what is hard ----------------------------------------------------
@@ -122,7 +129,7 @@ pub fn average(progress: &Progress, now: u64) -> f32 {
     let mut all = Sum::default();
     for (e, age) in marked(progress, now) {
         let bars = bars_read(e);
-        all.add(bars, (e.missed.len() as u32).min(bars), weight(age));
+        all.add(bars, missed_bars(e).min(bars), weight(age));
     }
     all.rate(0.1, PRIOR)
 }
@@ -979,6 +986,18 @@ mod tests {
         // cleaner is better, and so is harder music read about as well
         assert!(cold_score(4.5, 90, 100) > cold_score(3.5, 100, 100));
         assert!(cold_score(6.0, 50, 100) < cold_score(3.0, 100, 100));
+    }
+
+    #[test]
+    fn drills_and_tests_count_in_the_average() {
+        let mut p = history(course_until("1.1", 1));
+        p.entries.clear();
+        for _ in 0..20 {
+            let facts = [("pos:0".to_string(), [12, 6])].into();
+            p.entries.push(Entry { time: NOW, track: "drill".into(), marked: true, right: 6, of: 12, facts, ..Default::default() });
+        }
+        assert!((average(&p, NOW) - 0.5).abs() < 0.1, "{}", average(&p, NOW));
+        assert!(weak(&p, NOW).is_empty(), "as bad as everything else is not a weak spot");
     }
 
     #[test]

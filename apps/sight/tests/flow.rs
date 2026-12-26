@@ -821,3 +821,154 @@ fn empty_bars_and_the_next_bar_too() {
     let hidden: Vec<usize> = (0..t.piece.bars.len()).filter(|&b| t.hidden(b)).collect();
     assert_eq!(hidden, [1, 2]);
 }
+
+/// Read the whole piece without rating it.
+fn read(t: &mut Trainer, synth: &SharedSynth) {
+    press(t, Button::Start);
+    run_out(t, synth);
+}
+
+#[test]
+fn what_you_read_is_what_is_kept() {
+    let d = dir("moved");
+    let (mut t, synth) = trainer(&d);
+    t.prefs.scan = 0;
+    t.prefs.mark = true;
+    for _ in 0..3 {
+        press(&mut t, Button::R1);
+    }
+    let (old, bars) = (t.piece.bars[0].position, t.piece.bars.len() as u32);
+    let tempo = t.tempo;
+    read(&mut t, &synth);
+    for _ in 0..4 {
+        press(&mut t, Button::A);
+        press(&mut t, Button::Right);
+    }
+    press(&mut t, Button::Start);
+    // a new tempo and a new position, but nothing read there
+    press(&mut t, Button::Y);
+    assert_ne!(t.piece.bars[0].position, old);
+    press(&mut t, Button::R2);
+    assert_ne!(t.tempo, tempo);
+    press(&mut t, Button::Select);
+    press(&mut t, Button::A);
+    let e = t.progress.entries.last().unwrap();
+    assert_eq!((e.tempo, &e.positions, e.marked), (tempo, &vec![old], true));
+    assert_eq!(e.facts[&format!("pos:{old}")], [bars, 4]);
+    assert_eq!(e.facts.keys().filter(|k| k.starts_with("pos:")).count(), 1);
+}
+
+#[test]
+fn a_test_is_fair() {
+    let d = dir("fair");
+    let (mut t, _synth) = trainer(&d);
+    t.prefs.tab = true;
+    t.prefs.learn = true;
+    t.prefs.scan = 10;
+    for _ in 0..12 {
+        t.progress.add(Entry { track: "course".into(), unit: "1.1".into(), step: 4, next_unit: "1.1".into(), next_step: 5, rating: 3, bars: 8, time: 1_700_000_000, ..Default::default() });
+    }
+    press(&mut t, Button::Fn1);
+    while !matches!(t.menu.unwrap().row(), Row::Page(sight::menu::Page::Drills)) {
+        press(&mut t, Button::Down);
+    }
+    press(&mut t, Button::A);
+    while t.menu.unwrap().row() != Row::Cold {
+        press(&mut t, Button::Down);
+    }
+    press(&mut t, Button::A);
+    assert!(t.cold.is_some() && !t.tab);
+    let piece = t.piece.clone();
+    press(&mut t, Button::Start);
+    assert!(t.scanning().is_some());
+    press(&mut t, Button::X);
+    assert!(t.piece == piece, "no other music");
+    press(&mut t, Button::Menu);
+    assert!(t.cold.is_some() && !t.should_quit());
+    press(&mut t, Button::Start);
+    press(&mut t, Button::Start);
+    press(&mut t, Button::Menu);
+    assert!(t.cold.is_none() && !t.should_quit(), "Menu leaves the test at once");
+}
+
+#[test]
+fn today_stays_right() {
+    let d = dir("stale");
+    let (mut t, synth) = trainer(&d);
+    t.prefs.scan = 0;
+    use sight::coach::Task;
+    for i in 0..12u64 {
+        let id = |n: u64| (["1.1", "1.2", "1.3"][n as usize / 5].to_string(), (n % 5) as u8 + 1);
+        let ((unit, step), (next_unit, next_step)) = (id(i), id(i + 1));
+        let time = satb::library::now() - (20 - i) * 86_400;
+        t.progress.add(Entry { track: "course".into(), unit, step, next_unit, next_step, rating: 3, bars: 8, time, ..Default::default() });
+    }
+    t.new_piece();
+    let course = |t: &Trainer| t.today.items.iter().position(|i| matches!(i.task, Task::Course(_))).unwrap();
+    press(&mut t, Button::Select);
+    press(&mut t, Button::B);
+    read(&mut t, &synth);
+    press(&mut t, Button::A);
+    press(&mut t, Button::Select);
+    let i = course(&t);
+    assert_eq!(t.today.items[i].task, Task::Course(t.current_place()));
+    // leaving a task for the warm-up takes its music away too
+    let other = t.today.items.iter().position(|i| !matches!(i.task, Task::Course(_) | Task::Flash(_))).expect("more than the course");
+    t.today.row = Some(other);
+    press(&mut t, Button::A);
+    assert!(t.task.is_some());
+    press(&mut t, Button::Select);
+    t.today.row = t.today.items.iter().position(|i| matches!(i.task, Task::Flash(_)));
+    press(&mut t, Button::A);
+    press(&mut t, Button::Menu);
+    assert!(t.drill.is_none() && t.task.is_none());
+    assert_eq!(t.lesson, Some(t.current_place()));
+    read(&mut t, &synth);
+    press(&mut t, Button::A);
+    assert_eq!(t.progress.entries.last().unwrap().track, "course");
+}
+
+#[test]
+fn stopped_before_the_first_note_is_no_try() {
+    let d = dir("notry");
+    let (mut t, _synth) = trainer(&d);
+    t.prefs.scan = 10;
+    press(&mut t, Button::Start);
+    assert!(t.scanning().is_some());
+    press(&mut t, Button::B);
+    assert_eq!(t.tries, 0);
+    press(&mut t, Button::Select);
+    assert!(t.rating.is_none() && t.today.row.is_some());
+}
+
+#[test]
+fn a_history_that_cannot_be_written_is_reported() {
+    let d = dir("readonly");
+    let (mut t, synth) = trainer(&d);
+    t.prefs.scan = 0;
+    let file = d.join("history.jsonl");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir_all(&file).unwrap(); // a folder in its place
+    press(&mut t, Button::Select);
+    t.today.row = t.today.items.iter().position(|i| matches!(i.task, sight::coach::Task::Course(_)));
+    press(&mut t, Button::A);
+    read(&mut t, &synth);
+    press(&mut t, Button::A);
+    assert!(t.message.contains("Could not write") && t.today.row.is_none(), "{}", t.message);
+}
+
+#[test]
+fn the_bar_you_start_from_is_never_empty() {
+    let d = dir("startgap");
+    let (mut t, _synth) = trainer(&d);
+    t.prefs.scan = 0;
+    t.prefs.gaps = true;
+    t.bar = t.piece.bars.len() - 3;
+    let bar = t.bar;
+    for _ in 0..100 {
+        press(&mut t, Button::Start);
+        assert!(!t.blank[bar] && !t.blank[bar + 1]);
+        press(&mut t, Button::B);
+        t.bar = bar;
+    }
+}

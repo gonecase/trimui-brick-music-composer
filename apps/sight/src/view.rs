@@ -909,8 +909,8 @@ fn draw_status(e: &Trainer, c: &mut Canvas, m: &Metrics, bar: usize) {
             if e.repeating() {
                 l.push(("2nd time".to_string(), t.accent, false));
             }
-            l.push(hint("Start stops"));
-            if e.cold.is_none() {
+            l.push(hint(if e.marking { "any button stops" } else { "Start stops" }));
+            if e.cold.is_none() && !e.marking {
                 l.push(hint("X new music"));
             }
             l

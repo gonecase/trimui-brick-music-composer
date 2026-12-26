@@ -1,6 +1,6 @@
 //! Practice beyond the course's own order: the list for today, and the weekly cold read.
 
-use crate::app::{Mode, Trainer};
+use crate::app::{Mode, Trainer, NOT_WRITTEN};
 use crate::coach::{self, Task};
 use crate::course::{self, STEPS, UNITS};
 use crate::drills::Kind;
@@ -44,6 +44,12 @@ impl Trainer {
             let items = tasks.map(|task| Item { task, title: task.title(), why: task.why(p, now), done: false }).collect();
             self.today = Today { day: day(now), items, row: None };
         }
+        // the lesson may have been read, or another one chosen, without the list
+        let here = Task::Course(self.current_place());
+        let why = here.why(&self.progress, now);
+        for i in self.today.items.iter_mut().filter(|i| !i.done && matches!(i.task, Task::Course(_))) {
+            (i.task, i.title, i.why) = (here, here.title(), why.clone());
+        }
         self.menu = None;
         let next = self.today.items.iter().position(|i| !i.done).unwrap_or(0);
         self.today.row = Some(next);
@@ -66,8 +72,13 @@ impl Trainer {
     }
 
     fn begin(&mut self, task: Task) {
+        let other = self.task.is_some();
         self.leave();
         if let Task::Flash(_) = task {
+            if other {
+                // the music on screen belonged to the task before
+                self.new_piece();
+            }
             return self.open_drill(Kind::Find, Some(task));
         }
         self.task = Some(task);
@@ -80,7 +91,10 @@ impl Trainer {
         if let Some(i) = self.today.items.iter_mut().find(|i| i.task == task && !i.done) {
             i.done = true;
         }
-        if self.today.items.iter().all(|i| i.done) {
+        if self.progress.failed {
+            // on the score, where it can be seen
+            self.message = NOT_WRITTEN.into();
+        } else if self.today.items.iter().all(|i| i.done) {
             self.message = "All done for today. Well read!".into();
         } else {
             self.open_today();
@@ -147,8 +161,12 @@ impl Trainer {
         self.progress.add(e);
         self.leave();
         self.new_piece();
-        self.stats = Some(crate::view::COLD_PAGE);
         self.message = format!("{right} of {of} bars right");
+        if self.progress.failed {
+            self.message = format!("{}. {NOT_WRITTEN}", self.message);
+        } else {
+            self.stats = Some(crate::view::COLD_PAGE);
+        }
     }
 
     /// When the next test is due, for the menu.

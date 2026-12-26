@@ -25,6 +25,8 @@ pub const VOLUME_MAX: u32 = 200;
 pub const ZOOM_RANGE: (u32, u32) = (70, 160);
 
 /// Is the music heard while you read?
+pub(crate) const NOT_WRITTEN: &str = "Could not write the history to the card";
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Guide {
@@ -207,6 +209,10 @@ pub struct Trainer {
     /// Bars that were read, and those that went wrong.
     pub read: Vec<bool>,
     pub missed: Vec<bool>,
+    /// What was marked in this music before it moved to another position, and the positions read.
+    kept: (BTreeMap<String, [u32; 2]>, Vec<u8>),
+    /// Most bars read in one go, and the tempo of it: what counts is how it was read.
+    read_at: (u32, u32),
     /// Bars that are left empty this time.
     pub blank: Vec<bool>,
     /// Marking the missed bars, after reading.
@@ -266,6 +272,8 @@ impl Trainer {
             tries: 0,
             read: Vec::new(),
             missed: Vec::new(),
+            kept: Default::default(),
+            read_at: (0, 0),
             blank: Vec::new(),
             marking: false,
             marked: false,
@@ -434,7 +442,10 @@ impl Trainer {
             (self.piece, self.aimed) = coach::aim(|r| course::write(at, r), weak, &mut self.rng);
         }
         self.tempo = self.prefs.tempo.filter(|_| self.cold.is_none()).unwrap_or_else(|| self.suggested_tempo());
-        self.tab = self.prefs.tab && !self.piece.rhythm;
+        // a test is read from the notes alone
+        self.tab = self.prefs.tab && !self.piece.rhythm && self.cold.is_none();
+        self.kept = Default::default();
+        self.read_at = (0, 0);
         self.bar = 0;
         self.scroll = 0.0;
         (self.bars_read, self.seconds, self.tries) = (0, 0.0, 0);
@@ -453,7 +464,18 @@ impl Trainer {
         let found = (1..n).map(|i| (now + d * i).rem_euclid(n) as u8).find_map(|p| self.piece.moved(p));
         self.message = match found {
             Some(p) => {
+                // what was read so far belongs to the old position
+                if self.read.contains(&true) {
+                    let here = self.positions();
+                    self.kept.1.extend(here);
+                    if self.marked {
+                        add_facts(&mut self.kept.0, facts::count(&self.piece, &self.read, &self.missed));
+                    }
+                }
                 self.piece = p;
+                self.read.fill(false);
+                self.missed.fill(false);
+                self.marked = false;
                 self.bar = 0;
                 format!("Same music, {}", place_name(self.piece.bars[0].position))
             }
@@ -474,9 +496,16 @@ impl Trainer {
         self.stale = true;
     }
 
+    fn positions(&self) -> Vec<u8> {
+        self.piece.bars.iter().map(|b| b.position).collect()
+    }
+
     /// Facts about the piece and the reading, for the history.
     pub(crate) fn entry(&self) -> Entry {
-        let mut positions: Vec<u8> = self.piece.bars.iter().map(|b| b.position).collect();
+        let mut positions = self.kept.1.clone();
+        if positions.is_empty() || self.read.contains(&true) {
+            positions.extend(self.positions());
+        }
         positions.sort_unstable();
         positions.dedup();
         Entry {
@@ -486,7 +515,7 @@ impl Trainer {
             key: self.piece.bars[0].key,
             minor: self.piece.bars[0].minor,
             meter: self.piece.meter.name(),
-            tempo: self.tempo,
+            tempo: if self.read_at.0 > 0 { self.read_at.1 } else { self.tempo },
             key_changes: self.piece.modulates(),
             positions,
             bars: self.bars_read,
@@ -506,6 +535,12 @@ impl Trainer {
         let rating = answer as u8 + 1;
         let next = self.next_place_after(rating);
         let after = if crate::progress::is_free(&self.track) { self.progress.next_level(&self.track, rating) } else { 0.0 };
+        // marks from before the music moved to another position count too
+        let mut counted = std::mem::take(&mut self.kept.0);
+        let marked = self.marked || !counted.is_empty();
+        if self.marked || !marked {
+            add_facts(&mut counted, facts::count(&self.piece, &self.read, &self.missed));
+        }
         let id = |p: Option<Place>| p.map_or(String::new(), |p| UNITS[p.unit].id.into());
         let step = |p: Option<Place>| p.map_or(0, |p| p.step as u8 + 1);
         let e = Entry {
@@ -515,9 +550,9 @@ impl Trainer {
             step: step(self.lesson),
             next_unit: id(next),
             next_step: step(next),
-            marked: self.marked,
+            marked,
             missed: (0..self.missed.len()).filter(|&b| self.missed[b]).map(|b| b as u16).collect(),
-            facts: facts::count(&self.piece, &self.read, &self.missed),
+            facts: counted,
             ..self.entry()
         };
         self.progress.add(e);
@@ -535,7 +570,7 @@ impl Trainer {
         self.new_piece();
         let (was, now) = (before as u32, after as u32);
         self.message = if self.progress.failed {
-            "Could not write the history to the card".into()
+            NOT_WRITTEN.into()
         } else if let (Some(from), Some(to)) = (lesson, next) {
             if from.unit != to.unit {
                 format!("Unit {}: {}", UNITS[to.unit].id, UNITS[to.unit].title())
@@ -601,6 +636,8 @@ impl Trainer {
             Mode::Read if self.prefs.gaps && self.cold.is_none() => crate::drills::gaps(&self.piece, &mut self.rng),
             _ => vec![false; self.piece.bars.len()],
         };
+        // you need notes to get in
+        self.blank.iter_mut().skip(self.bar).take(2).for_each(|b| *b = false);
         self.run_after(mode, scan, self.piece.played());
     }
 
@@ -715,7 +752,15 @@ impl Trainer {
                 self.read[b] |= start >= run.from && (start + bar) as f64 <= at + 1.0 && !self.blank[b];
             }
             let from = run.from as f64;
-            self.bars_read += ((at - from).max(0.0) / bar as f64).round() as u32;
+            let bars = ((at - from).max(0.0) / bar as f64).round() as u32;
+            self.bars_read += bars;
+            if bars > 0 && bars >= self.read_at.0 {
+                self.read_at = (bars, self.tempo);
+            }
+            if at <= from {
+                // stopped before the first note: that was no try
+                self.tries = self.tries.saturating_sub(1);
+            }
             self.seconds += ((run.pace.samples(at.max(from)) - run.pace.samples(from)) / SAMPLE_RATE as f64) as f32;
         }
     }
@@ -791,7 +836,7 @@ impl Trainer {
                 self.ask();
             }
             Button::B | Button::Menu if self.cold.is_some() => self.message = "Mark the bars, then Start".into(),
-            Button::B | Button::Menu => self.marking = false,
+            Button::B | Button::Menu => (self.marking, self.bar) = (false, 0),
             _ => {}
         }
     }
@@ -947,11 +992,10 @@ impl Trainer {
                 Button::Start if self.scanning().is_some() => {
                     // seen enough: count in now
                     self.stop();
-                    self.tries -= 1;
                     self.run_after(Mode::Read, 0, self.piece.played());
                     return;
                 }
-                Button::X if self.scanning().is_some() => {
+                Button::X if self.scanning().is_some() && self.cold.is_none() => {
                     // looked too long: other music, and the time to look starts again
                     self.new_music();
                     let message = std::mem::take(&mut self.message);
@@ -968,7 +1012,7 @@ impl Trainer {
                 _ if self.cold.is_some() => return,
                 Button::Start | Button::A | Button::B => {
                     self.stop();
-                    self.message = if mode == Mode::Read { "Stopped. Select: rate it" } else { "Stopped" }.into();
+                    self.message = if mode == Mode::Read && self.tries > 0 { "Stopped. Select: rate it" } else { "Stopped" }.into();
                     return;
                 }
                 // a slip on the other buttons does not disturb you
@@ -1049,6 +1093,13 @@ impl Trainer {
                 _ => format!("bar {bar}: A marks it if it went wrong"),
             };
         }
+        if self.cold.is_some() && was.run {
+            return match b {
+                Button::Start if self.run.is_some() => "counts in now".into(),
+                Button::Start => "ends the test: mark the bars that went wrong".into(),
+                _ => "does nothing during the test".into(),
+            };
+        }
         match b {
             Button::Start if self.scanning().is_some() => "look the music over; Start again to begin now".into(),
             Button::Start => format!("read from bar {bar}: count-in first, then play along"),
@@ -1063,6 +1114,13 @@ impl Trainer {
             Button::Menu => "saves and quits: press Menu again to do it".into(),
             _ => "stop first".into(),
         }
+    }
+}
+
+fn add_facts(to: &mut BTreeMap<String, [u32; 2]>, more: BTreeMap<String, [u32; 2]>) {
+    for (tag, n) in more {
+        let e = to.entry(tag).or_default();
+        *e = [e[0] + n[0], e[1] + n[1]];
     }
 }
 
@@ -1092,7 +1150,7 @@ impl App for Trainer {
         }
         let was = Before { rating: self.rating.is_some(), stats: self.stats.is_some(), menu: self.menu.is_some(), today: self.today.row.is_some(), marking: self.marking, run: self.run.is_some() };
         // in learn mode the first press on Menu only explains it
-        let on_score = !(was.rating || was.stats || was.menu || was.today || was.marking);
+        let on_score = !(was.rating || was.stats || was.menu || was.today || was.marking) && self.cold.is_none();
         let explained = matches!(self.callout, Some((Button::Menu, _)));
         if !(self.prefs.learn && on_score && b == Button::Menu && !explained) {
             self.handle(b);

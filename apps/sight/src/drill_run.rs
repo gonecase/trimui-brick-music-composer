@@ -1,6 +1,6 @@
 //! Opens the drills from the app: sound, buttons and the history.
 
-use crate::app::Trainer;
+use crate::app::{Trainer, NOT_WRITTEN};
 use crate::coach::Task;
 use crate::drills::{Drill, Kind, Outcome, Setup, Summary};
 use crate::facts::Tag;
@@ -70,6 +70,9 @@ impl Trainer {
                     self.record_drill(drill.kind, s);
                 }
                 self.save();
+                if self.progress.failed {
+                    self.message = NOT_WRITTEN.into();
+                }
                 // from today's list, and done: back to it
                 if let Some(task) = self.drill_task.take().filter(|_| self.drill_finished) {
                     self.task_done(task);
