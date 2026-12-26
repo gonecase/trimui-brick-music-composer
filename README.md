@@ -1,7 +1,8 @@
 # Brick Minizart
 
 Small Rust music apps for the TrimUI Brick (platform `tg5040`). See [PLAN.md](PLAN.md) for the plan and
-[docs/LEARNINGS.md](docs/LEARNINGS.md) for what to know before starting another app.
+[docs/LEARNINGS.md](docs/LEARNINGS.md) for what to know before starting another app. Ideas for later are in
+[docs/ideas](docs/ideas).
 
 ## Layout
 
