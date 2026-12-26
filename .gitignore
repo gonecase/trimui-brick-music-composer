@@ -3,3 +3,5 @@
 /dist
 /shots
 .DS_Store
+# the Mac's voices are for personal use only (tools/voice-computer.sh)
+/assets/metronome/voice-computer

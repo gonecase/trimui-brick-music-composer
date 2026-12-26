@@ -64,6 +64,9 @@ On the Mac, start the metronome from the project folder. On the Brick, the words
 `Minizart/metronome/sounds/voice/` on the card. Those are used before the ones that come with the app.
 Choose "konnakol" or "1 e & a" as the sound.
 
+Until there is a recording, a computer voice can count. `tools/voice-computer.sh` makes it with the voices of
+the Mac, for personal use only. A recorded word always goes before it.
+
 Tanpura recordings work in the same way: single plucks with the note in the name, such as
 `tanpura-C3.wav` or `tanpura-F#2.wav` (C3 is the C below middle C), in `assets/metronome/` or
 `Minizart/metronome/sounds/`. The more notes there are, the better it sounds.

@@ -1,4 +1,5 @@
 //! Recordings that replace made sounds: `tanpura-C3.wav` (single plucks) and `voice/<word>.wav`.
+//! A computer voice in `voice-computer/` speaks the words that nobody recorded.
 
 use super::wave::{loudness, pitch, read, resample, Wave};
 use crate::drone::strings::Recording;
@@ -38,8 +39,8 @@ pub fn load_from(engine: &SharedEngine, places: &[PathBuf]) {
     };
     let mut words = Vec::new();
     for w in WORDS {
-        let files = places.iter().rev().map(|p| p.join("voice").join(format!("{w}.wav"))).filter(|p| p.exists());
-        for path in files {
+        let files = ["voice", "voice-computer"].into_iter().flat_map(|d| places.iter().rev().map(move |p| p.join(d).join(format!("{w}.wav"))));
+        for path in files.filter(|p| p.exists()) {
             let got = read(&path).and_then(|wave| speech(&wave)).map(|data| words.push((word(w), Arc::from(data))));
             let good = got.is_ok();
             found(&path, got);

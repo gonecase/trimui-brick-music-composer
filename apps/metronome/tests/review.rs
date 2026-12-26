@@ -180,3 +180,33 @@ fn a_song_never_starts_a_whole_cycle_away() {
         t.change(0, -1);
     }
 }
+
+#[test]
+fn a_voice_says_one_e_and_a() {
+    use metronome::sounds::{Bank, Sound};
+    use metronome::words::word;
+    let (mut a, e) = app();
+    // every word is a tone of its own length
+    let blip = |ms: usize| std::sync::Arc::from((0..ms * 48).map(|i| (i as f32 * 0.1).sin() * 0.3).collect::<Vec<f32>>());
+    let mut bank = Bank::new();
+    bank.words = (1..=21).map(|w| (w, blip(60))).collect();
+    e.lock().unwrap().bank = bank;
+    assert!(word("a") <= 21);
+    a.prefs.sound = Sound::Count;
+    let starts = |a: &mut metronome::App, bpm| {
+        a.set_bpm(bpm);
+        press(a, &[Start]);
+        let mut n = 0;
+        // each beat is cut into 20 parts
+        let part = 60.0 / bpm as f32 / 20.0;
+        let mut before = 0.0;
+        for _ in 0..80 {
+            let peak = run(a, &e, part);
+            n += (peak > 0.05 && before <= 0.05) as u32;
+            before = peak;
+        }
+        press(a, &[Start]);
+        n
+    };
+    assert_eq!([60, 120, 220].map(|bpm| starts(&mut a, bpm)), [16, 8, 4]);
+}

@@ -321,10 +321,27 @@ impl App {
     }
 
     fn plain(&self) -> Program {
+        let (sound, parts) = (self.prefs.sound, self.spoken_parts());
         // a voice needs numbers to say, and practice needs bars
-        let n = if self.prefs.sound == Sound::Count || self.practice.is_on() { 4 } else { 1 };
-        let hit = |i| Hit { word: words::said(self.prefs.sound, i, 0, 1), ..Hit::new(i as f64, self.prefs.sound, Level::Normal) };
-        Program::repeat(&Cycle::new(n as f64, (0..n).map(hit).collect()))
+        let n = if sound == Sound::Count || self.practice.is_on() { 4 } else { 1 };
+        let hit = |i: usize| {
+            let (beat, k) = (i / parts, i % parts);
+            let level = if k == 0 { Level::Normal } else { Level::Soft };
+            Hit { word: words::said(sound, beat, k, parts), ..Hit::new(i as f64 / parts as f64, sound, level) }
+        };
+        Program::repeat(&Cycle::new(n as f64, (0..n * parts).map(hit).collect()))
+    }
+
+    /// Words in a beat of the plain click: "1 e & a" while there is time to say it, then "1 &", then "1".
+    fn spoken_parts(&self) -> usize {
+        if !self.prefs.sound.speaks() || !self.with_engine(|e| e.bank.has_voice(self.prefs.sound)) {
+            return 1;
+        }
+        match self.bpm {
+            0..=100 => 4,
+            101..=200 => 2,
+            _ => 1,
+        }
     }
 
     /// Give the engine everything that is set.
@@ -343,6 +360,13 @@ impl App {
         self.bpm = bpm.clamp(*BPM.start() as u32, *BPM.end() as u32);
         self.base = self.bpm;
         self.climb_from_here();
+        self.tell_bpm();
+    }
+
+    fn tell_bpm(&mut self) {
+        if self.mode == Mode::Plain && self.prefs.sound.speaks() {
+            return self.apply(); // it may say more or fewer words now
+        }
         let bpm = self.bpm as f64;
         self.with_engine(|e| e.bpm = bpm);
     }
@@ -509,7 +533,7 @@ impl App {
             }
             MenuPage::Sound => {
                 let mut v = vec![
-                    Line::change("Sound", self.prefs.sound.name(), "Claves and clicks, or a voice that counts"),
+                    Line::change("Sound", self.prefs.sound.name(), "Clicks and drums, or a voice that says 1 e & a or tha ka dhi mi"),
                     Line::change("Volume", format!("{}%", self.prefs.volume), "Of the clicks; the drone has its own"),
                 ];
                 if self.prefs.sound.speaks() && !self.with_engine(|e| e.bank.has_voice(self.prefs.sound)) {
@@ -764,7 +788,7 @@ impl brick_core::App for App {
             let bpm = self.practice.tempo(self.from.0, round.saturating_sub(self.from.1));
             if !s.waiting && bpm != self.bpm {
                 self.bpm = bpm;
-                self.with_engine(|e| e.bpm = bpm as f64);
+                self.tell_bpm();
             }
         }
         if s.playing && self.practice.minutes > 0 && s.seconds - self.timer >= self.practice.minutes as f32 * 60.0 {

@@ -117,7 +117,8 @@ On the rhythm phrase screen these work while it plays. While it is stopped, the 
 | Select (hold) + R1, L1 | tie, no tie |
 | Select (hold) + R2, Y | new rhythm, tools |
 
-The voices ("1 e & a" and konnakol) need recordings; claves play until then. See
+"1 e & a" speaks with a computer voice made by `tools/voice-computer.sh` on a Mac (for personal use, so it is
+not in git). Better are recordings, and konnakol needs them; claves play for words that are missing. See
 [docs/recording-voice.md](docs/recording-voice.md). `apps/metronome/src/program.rs` is the place to start in
 the code: every feature makes a `Program`, and the engine only plays that.
 

@@ -172,10 +172,12 @@ impl Engine {
                 v.fade.get_or_insert((FADE, FADE));
             }
         }
+        // a soft word must still be understood
+        let level = if spoken { h.level.gain().max(0.55) } else { h.level.gain() };
         if self.voices.len() >= VOICES {
             self.voices.remove(0);
         }
-        self.voices.push(Voice { data, pos: 0, gain: h.gain * h.level.gain(), says, fade: None });
+        self.voices.push(Voice { data, pos: 0, gain: h.gain * level, says, fade: None });
     }
 
     /// Play the hits that are due, then move on by one sample.
