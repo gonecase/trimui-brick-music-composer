@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">
+<!-- An eye whose iris is the sound hole of a guitar, with the strings running through it. -->
+<rect x="15" y="15" width="270" height="270" rx="58" fill="#e8743b"/>
+<path d="M34 150Q92 68 150 68T266 150Q208 232 150 232T34 150Z" fill="#fff6e6"/>
+<circle cx="150" cy="150" r="70" fill="#8a4b20"/>
+<circle cx="150" cy="150" r="60" fill="none" stroke="#ffc55c" stroke-width="6" stroke-dasharray="9 6.7"/>
+<circle cx="150" cy="150" r="48" fill="#2a1a12"/>
+<g stroke="#fff6e6" stroke-width="4"><path d="M120 86V214M132 82V218M144 80V220M156 80V220M168 82V218M180 86V214"/></g>
+</svg>

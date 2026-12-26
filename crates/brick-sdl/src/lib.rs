@@ -1,8 +1,8 @@
 //! SDL2 runner shared by desktop (macOS) and the Brick. Owns the window, maps keyboard and
 //! joystick to `Button`s, runs the audio callback, and implements the dev-runner reload exit.
 
-use brick_audio::{SharedSynth, SAMPLE_RATE};
-use brick_core::{App, Button, Canvas, Input, Repeater, SCREEN_H, SCREEN_W};
+use brick_audio::{Guitar, GuitarState, SharedSynth, SAMPLE_RATE};
+use brick_core::{App, Button, Canvas, Input, MenuChords, Repeater, SCREEN_H, SCREEN_W};
 use sdl2::audio::{AudioCallback, AudioSpecDesired};
 use sdl2::event::Event;
 use sdl2::joystick::HatState;
@@ -61,7 +61,7 @@ impl Options {
     }
 }
 
-/// True when running on the handheld (NextUI sets `PLATFORM`).
+/// True when running on the handheld (NextUI sets `PLATFORM`; our stock `launch.sh` does too).
 pub fn on_device() -> bool {
     std::env::var("PLATFORM").map(|p| p == "tg5040").unwrap_or(false)
 }
@@ -76,6 +76,35 @@ pub fn init_logging() {
         log::error!("{}", std::backtrace::Backtrace::force_capture());
         default(info);
     }));
+}
+
+const GUITAR: &str = "nylon.pack";
+
+/// Load the guitar in the background; the simple tone plays until it is ready.
+pub fn load_guitar(synth: SharedSynth) {
+    // next to the app on the device, in the project on the desktop
+    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(GUITAR)));
+    let places = [beside, Some(GUITAR.into()), Some(format!("assets/instruments/{GUITAR}").into())];
+    let Some(path) = places.into_iter().flatten().find(|p| p.exists()) else {
+        log::warn!("{GUITAR} not found, using the simple tone");
+        return;
+    };
+    let set = move |synth: &SharedSynth, state| synth.lock().unwrap_or_else(|e| e.into_inner()).guitar = state;
+    set(&synth, GuitarState::Loading);
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let state = match Guitar::load(&path) {
+            Ok(g) => {
+                log::info!("{}: {} notes in {} ms", path.display(), g.notes.len(), start.elapsed().as_millis());
+                GuitarState::Ready(g.into())
+            }
+            Err(e) => {
+                log::error!("{}: {e}", path.display());
+                GuitarState::Missing
+            }
+        };
+        set(&synth, state);
+    });
 }
 
 struct AudioOut(SharedSynth);
@@ -170,8 +199,10 @@ pub fn run<A: App>(app: &mut A, opts: Options) -> Result<i32, String> {
     } else {
         wb.position_centered().allow_highdpi();
     }
+    // no renderer flags: SDL prefers the GPU and falls back to software if it is unusable
     let window = wb.build().map_err(|e| e.to_string())?;
-    let mut gfx = window.into_canvas().accelerated().build().map_err(|e| e.to_string())?;
+    let mut gfx = window.into_canvas().build().map_err(|e| e.to_string())?;
+    log::info!("video: {}, renderer: {}", video.current_video_driver(), gfx.info().name);
     gfx.set_logical_size(SCREEN_W, SCREEN_H).map_err(|e| e.to_string())?;
     let tc = gfx.texture_creator();
     let mut tex = tc
@@ -196,6 +227,7 @@ pub fn run<A: App>(app: &mut A, opts: Options) -> Result<i32, String> {
     let mut hat = [false; 4];
     let mut axis_down = [false; 2];
     let mut repeater = Repeater::default();
+    let mut chords = MenuChords::default();
     let mut canvas = Canvas::new(SCREEN_W, SCREEN_H);
     let mut pump = sdl.event_pump()?;
     let mut dirty = true;
@@ -293,7 +325,11 @@ pub fn run<A: App>(app: &mut A, opts: Options) -> Result<i32, String> {
         }
         inputs.extend(repeater.poll(now));
 
+        let mut mapped = Vec::new();
         for i in inputs {
+            chords.filter(i, &mut mapped);
+        }
+        for i in mapped {
             app.input(i);
             dirty = true;
         }

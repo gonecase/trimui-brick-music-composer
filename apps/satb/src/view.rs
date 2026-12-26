@@ -8,7 +8,11 @@
 
 use crate::editor::{Editor, ViewMode};
 use crate::model::{key_name, pitch_class_name, step_name, Dur, Note, VOICE_NAMES};
-use crate::settings::{ROWS, SECTIONS};
+use crate::counterpoint::Issue;
+use crate::exercise::Advice;
+use crate::learn::button_name;
+use crate::settings::{Page, Row};
+use crate::tools::Tool;
 use crate::tab::Fingering;
 use brick_core::{music, ui, ui_bold, Align, Canvas, Rgb, Theme, SCREEN_H, SCREEN_W};
 
@@ -26,7 +30,16 @@ struct Metrics {
     text_y: f32,
     /// Top of the status bar.
     status_y: f32,
+    /// Bottom of the score area: above the status bar, learn line and solve panel.
+    score_y: f32,
+    /// Top of the learn line, in learn mode.
+    learn_y: Option<f32>,
+    /// Lines of explanation in the solve panel.
+    solve_lines: usize,
 }
+
+/// Longest explanation the solve panel must hold, in characters.
+const SOLVE_CHARS: f32 = 170.0;
 
 impl Metrics {
     fn new(e: &Editor) -> Self {
@@ -34,7 +47,25 @@ impl Metrics {
         let line_h = (px * 1.43).round();
         let header_h = (px + 28.0).round();
         let text_y = ((header_h - px * 1.2) / 2.0).round();
-        Metrics { px, line_h, header_h, text_y, status_y: SCREEN_H as f32 - 20.0 - line_h }
+        let status_y = SCREEN_H as f32 - 20.0 - line_h;
+        let learn_y = e.learn.then_some(status_y - line_h - 16.0);
+        let mut score_y = learn_y.unwrap_or(status_y);
+        // room for the longest text, but at least 240 px stay for the score
+        let want = (SOLVE_CHARS * px * 0.49 / (SCREEN_W as f32 - 48.0)).ceil();
+        let room = ((score_y - header_h - 240.0 - 24.0) / line_h).floor() - 2.0;
+        let solve_lines = want.min(room).max(2.0) as usize;
+        // less is enough when mistakes are only named
+        let solve_lines = if e.solve.explain { solve_lines } else { 2 };
+        if e.score.exercise.solve {
+            score_y -= (solve_lines + 1) as f32 * line_h + 16.0;
+        }
+        Metrics { px, line_h, header_h, text_y, status_y, score_y, learn_y, solve_lines }
+    }
+
+    /// Dialog rectangle: x, y, width, height. It leaves the learn line free.
+    fn dialog(&self) -> (f32, f32, f32, f32) {
+        let bottom = self.learn_y.map_or(732.0, |y| y - 8.0);
+        (40.0, 36.0, 944.0, bottom - 36.0)
     }
 }
 
@@ -176,6 +207,8 @@ struct Geo {
     label_y: f32,
     /// Top of the chord symbol row, when the score has chord symbols.
     chord_y: Option<f32>,
+    /// Top of the interval number row, in solve mode.
+    interval_y: Option<f32>,
     /// Give every beat its own room (tab only view, with its beat ruler).
     beat_spacing: bool,
 }
@@ -212,8 +245,12 @@ impl Geo {
         // fit the blocks between the bar number row and the status bar
         let label_y = m.header_h + 8.0;
         let chord_y = (!e.score.chords.is_empty()).then_some(label_y + m.line_h);
-        let top = label_y + m.line_h * if chord_y.is_some() { 2.0 } else { 1.0 };
-        let avail = m.status_y - 8.0 - top;
+        let mut top = label_y + m.line_h * if chord_y.is_some() { 2.0 } else { 1.0 };
+        let interval_y = (e.score.exercise.solve && e.solve.intervals).then_some(top);
+        if interval_y.is_some() {
+            top += m.line_h;
+        }
+        let avail = m.score_y - 8.0 - top;
         let need = staff_h(sp) + tab_h(gap);
         if need > avail {
             let k = avail / need;
@@ -246,7 +283,7 @@ impl Geo {
             ViewMode::Both => 46.0,
             ViewMode::Tab => 74.0,
         };
-        Geo { staff, tab, min_gap, h, label_y, chord_y, beat_spacing: e.mode == ViewMode::Tab }
+        Geo { staff, tab, min_gap, h, label_y, chord_y, interval_y, beat_spacing: e.mode == ViewMode::Tab }
     }
 
     /// Vertical extent of the whole system (for barlines, cursor, playhead).
@@ -357,6 +394,7 @@ struct Frame<'a> {
     lay: Layout,
     g: Geo,
     fing: Option<Fingering>,
+    issues: Vec<Issue>,
 }
 
 impl Frame<'_> {
@@ -368,9 +406,38 @@ impl Frame<'_> {
         (self.x0 - 40.0..=NOTES_X1 + 20.0).contains(&x)
     }
 
-    /// Background of the cursor column.
+    /// Background of the cursor column or the selection.
     fn band(&self) -> Rgb {
-        self.t.bg.mix(self.t.voices[self.e.voice], 0.18)
+        match self.e.selected() {
+            Some((_, _, true)) => self.t.bg.mix(self.t.accent, 0.22),
+            Some(_) => self.t.bg.mix(self.t.voices[self.e.voice], 0.30),
+            None => self.t.bg.mix(self.t.voices[self.e.voice], 0.18),
+        }
+    }
+
+    /// Time that `band` covers.
+    fn band_ticks(&self) -> (u32, u32) {
+        let tick = self.e.cursor_tick();
+        let cursor = (tick, tick + self.e.current().map(|n| n.ticks()).unwrap_or(4));
+        self.e.selected().map_or(cursor, |(a, b, _)| (a, b))
+    }
+
+    /// Is note `i` of voice `v`, at tick `start`, selected or under the cursor?
+    fn is_selected(&self, v: usize, i: usize, start: u32) -> bool {
+        match self.e.selected() {
+            Some((a, b, all)) => (all || v == self.e.voice) && (a..b).contains(&start),
+            None => v == self.e.voice && i == self.e.cursor[v],
+        }
+    }
+
+    /// Colour of the mistake mark of note `i` in voice `v`, if it has one.
+    fn mark(&self, v: usize, i: usize) -> Option<Rgb> {
+        if !self.e.solve.marks {
+            return None;
+        }
+        let mut here = self.issues.iter().filter(|x| x.voice == v && x.note == i).peekable();
+        here.peek()?;
+        Some(if here.any(|x| x.error) { self.t.warn } else { self.t.caution })
     }
 
     fn color(&self, v: usize) -> Rgb {
@@ -414,12 +481,14 @@ pub fn draw(e: &mut Editor, c: &mut Canvas) {
     };
     scroll_to(e, lay.x(playhead.unwrap_or(cursor_tick as f64)), x0);
     let fing = e.mode.shows_tab().then(|| e.fingering().clone());
-    let f = Frame { e, t: e.theme(), m, x0, lay, g, fing };
+    let issues = e.issues().to_vec();
+    let advice = e.score.exercise.solve.then(|| e.advice());
+    let f = Frame { e, t: e.theme(), m, x0, lay, g, fing, issues };
     let t = f.t;
 
     c.clear(t.bg);
     draw_header(&f, c);
-    draw_cursor(&f, c, cursor_tick);
+    draw_cursor(&f, c);
     if f.g.staff.is_some() {
         draw_staves(&f, c);
     }
@@ -428,6 +497,7 @@ pub fn draw(e: &mut Editor, c: &mut Canvas) {
     }
     draw_barlines(&f, c);
     draw_chord_line(&f, c, cursor_tick);
+    draw_intervals(&f, c);
     // inactive voices first, active voice on top
     let shown = |v: &usize| !f.e.hidden[*v];
     for v in (0..4).filter(|&v| v != f.e.voice).chain([f.e.voice]).filter(shown) {
@@ -442,6 +512,9 @@ pub fn draw(e: &mut Editor, c: &mut Canvas) {
         let (top, bottom) = f.g.band();
         c.rect(f.sx(ph) - 1.0, top, 3.0, bottom - top, t.ink);
     }
+    if let Some(a) = advice {
+        draw_advice(&f, c, &a);
+    }
     draw_status(&f, c);
     if f.e.settings.is_some() {
         draw_settings(f.e, c, &f.m);
@@ -452,6 +525,65 @@ pub fn draw(e: &mut Editor, c: &mut Canvas) {
     if f.e.browser.is_some() {
         draw_browser(f.e, c, &f.m);
     }
+    if f.e.tools.is_some() {
+        draw_tools(f.e, c, &f.m);
+    }
+    draw_learn(&f, c);
+}
+
+/// Split text into lines that fit `width`.
+fn wrap(c: &mut Canvas, px: f32, width: f32, text: &str) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let last = lines.last_mut().unwrap();
+        let longer = if last.is_empty() { word.to_string() } else { format!("{last} {word}") };
+        if last.is_empty() || width_ui_with_music(c, px, &longer) <= width {
+            *last = longer;
+        } else {
+            lines.push(word.to_string());
+        }
+    }
+    lines
+}
+
+/// Solve mode: the mistake at the cursor and how to fix it, between score and status bar.
+fn draw_advice(f: &Frame, c: &mut Canvas, a: &Advice) {
+    let (t, m) = (f.t, &f.m);
+    let y0 = m.score_y;
+    let w = SCREEN_W as f32;
+    let h = m.learn_y.unwrap_or(m.status_y) - y0;
+    let col = match a.error {
+        Some(true) => t.warn,
+        Some(false) => t.caution,
+        None => t.accent,
+    };
+    c.rect(0.0, y0, w, h, t.bg.mix(t.panel, 0.6));
+    c.rect(0.0, y0, w, 3.0, col);
+    let mut y = y0 + 10.0;
+    draw_ui_with_music(c, 24.0, y, m.px, col, &a.title);
+    let lines = wrap(c, m.px, w - 48.0, &a.text);
+    for (i, line) in lines.iter().take(m.solve_lines).enumerate() {
+        y += m.line_h;
+        let cut = i + 1 == m.solve_lines && lines.len() > m.solve_lines;
+        draw_ui_with_music(c, 24.0, y, m.px, t.ink, &if cut { format!("{line} ...") } else { line.clone() });
+    }
+}
+
+/// Learn mode: the last button and what it did.
+fn draw_learn(f: &Frame, c: &mut Canvas) {
+    let (t, m) = (f.t, &f.m);
+    let Some(y0) = m.learn_y else { return };
+    let w = SCREEN_W as f32;
+    c.rect(0.0, y0, w, m.line_h + 16.0, t.accent);
+    let y = y0 + 10.0;
+    let (name, text) = match &f.e.callout {
+        Some((b, text)) => (button_name(*b), text.as_str()),
+        None => ("Learn mode", "press any button to see what it does"),
+    };
+    let nw = ui_bold().measure(m.px, name);
+    c.rect(16.0, y - 4.0, nw + 24.0, m.line_h + 4.0, t.bg);
+    c.draw_text(ui_bold(), m.px, 28.0, y, t.ink, name);
+    draw_ui_with_music(c, nw + 56.0, y, m.px, t.bg, text);
 }
 
 fn music_px(sp: f32) -> f32 {
@@ -615,11 +747,17 @@ fn draw_barlines(f: &Frame, c: &mut Canvas) {
     }
 }
 
-fn draw_cursor(f: &Frame, c: &mut Canvas, tick: u32) {
-    let end = tick + f.e.current().map(|n| n.ticks()).unwrap_or(4);
+fn draw_cursor(f: &Frame, c: &mut Canvas) {
+    let (tick, end) = f.band_ticks();
     let h = f.g.h;
-    let x = f.sx(tick as f64) - 22.0 * h;
-    let w = (f.sx(end as f64) - x - 16.0 * h).max(44.0 * h);
+    let left = f.sx(tick as f64) - 22.0 * h;
+    let w = (f.sx(end as f64) - left - 16.0 * h).max(44.0 * h);
+    // a long selection can start left of the screen: keep the clef clear
+    let x = left.max(f.x0 - 40.0);
+    let w = w - (x - left);
+    if w <= 0.0 {
+        return;
+    }
     let col = f.band();
     let (top, bottom) = f.g.band();
     c.rect(x, top, w, bottom - top, col);
@@ -653,18 +791,19 @@ fn draw_voice(f: &Frame, c: &mut Canvas, v: usize) {
         if !f.visible(x) {
             continue;
         }
-        let selected = v == f.e.voice && i == f.e.cursor[v];
+        let selected = f.is_selected(v, i, start);
         let unplayable = f.fing.as_ref().is_some_and(|fg| fg.is_unplayable(v, i));
+        let mark = f.mark(v, i).or(unplayable.then_some(f.t.warn));
         match n.step {
-            Some(step) => draw_note(f, c, v, n, step, x, color, selected, unplayable),
-            None => draw_rest(f, c, v, n, x, color, selected),
+            Some(step) => draw_note(f, c, v, n, step, x, color, selected, mark),
+            None => draw_rest(f, c, v, n, x, color, selected, mark),
         }
     }
 }
 
 /// `x` is the centre of the notehead.
 #[allow(clippy::too_many_arguments)]
-fn draw_note(f: &Frame, c: &mut Canvas, v: usize, n: &Note, step: i32, x: f32, color: Rgb, selected: bool, unplayable: bool) {
+fn draw_note(f: &Frame, c: &mut Canvas, v: usize, n: &Note, step: i32, x: f32, color: Rgb, selected: bool, mark: Option<Rgb>) {
     let t = f.t;
     let st = f.g.staff.unwrap();
     let sp = st.sp;
@@ -684,8 +823,8 @@ fn draw_note(f: &Frame, c: &mut Canvas, v: usize, n: &Note, step: i32, x: f32, c
         let ly = staff.y(sp, ls);
         c.line(left - LEDGER_EXT * sp, ly, left + w + LEDGER_EXT * sp, ly, (LEDGER_T * sp).max(1.5), color);
     }
-    if unplayable {
-        c.ellipse(x, y, w * 0.95, sp * 0.95, 0.0, t.warn, Some(2.5));
+    if let Some(col) = mark {
+        c.ellipse(x, y, w * 0.95, sp * 0.95, 0.0, col, Some(if selected { (sp * 0.22).max(2.5) } else { 2.5 }));
     } else if selected {
         c.ellipse(x, y, w * 0.95, sp * 0.95, 0.0, t.ink, Some(2.0));
     }
@@ -728,7 +867,7 @@ fn draw_note(f: &Frame, c: &mut Canvas, v: usize, n: &Note, step: i32, x: f32, c
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_rest(f: &Frame, c: &mut Canvas, v: usize, n: &Note, x: f32, color: Rgb, selected: bool) {
+fn draw_rest(f: &Frame, c: &mut Canvas, v: usize, n: &Note, x: f32, color: Rgb, selected: bool, mark: Option<Rgb>) {
     let t = f.t;
     let st = f.g.staff.unwrap();
     let sp = st.sp;
@@ -751,9 +890,10 @@ fn draw_rest(f: &Frame, c: &mut Canvas, v: usize, n: &Note, x: f32, color: Rgb, 
     };
     let (bx, by, bw, bh) = music().glyph_box(glyph, mpx);
     let left = x - bw / 2.0 - bx;
-    if selected {
-        c.rect(left + bx - 5.0, y + by - 5.0, bw + 10.0, 2.0, t.ink);
-        c.rect(left + bx - 5.0, y + by + bh + 3.0, bw + 10.0, 2.0, t.ink);
+    if selected || mark.is_some() {
+        let col = mark.unwrap_or(t.ink);
+        c.rect(left + bx - 5.0, y + by - 5.0, bw + 10.0, 2.0, col);
+        c.rect(left + bx - 5.0, y + by + bh + 3.0, bw + 10.0, 2.0, col);
     }
     c.glyph(music(), mpx, left, y, color, glyph);
     if n.dotted {
@@ -776,7 +916,7 @@ fn draw_tab_voice(f: &Frame, c: &mut Canvas, v: usize) {
         if !f.visible(x) || n.step.is_none() {
             continue;
         }
-        let selected = v == f.e.voice && i == f.e.cursor[v];
+        let selected = f.is_selected(v, i, start);
         let (label, y, col) = match fing.get(v, i) {
             Some(p) => (p.fret.to_string(), f.g.string_y(p.string), color),
             // could not place: red x on the outer string of the voice's side
@@ -799,12 +939,15 @@ fn draw_tab_voice(f: &Frame, c: &mut Canvas, v: usize) {
             c.rect(bx - 2.0, by - 2.0, bw + 4.0, bh + 4.0, t.ink);
         }
         // hide the string line behind the number, in the colour behind it
-        let cursor = f.e.cursor_tick();
-        let in_band = start >= cursor && start < cursor + f.e.current().map(|n| n.ticks()).unwrap_or(4);
+        let (from, to) = f.band_ticks();
+        let in_band = (from..to).contains(&start);
         c.rect(bx, by, bw, bh, if in_band { f.band() } else { t.bg });
         // centre the digits on the string line
         let ascent = font.ascent(num_px);
         c.draw_text(font, num_px, x - w / 2.0, y + th / 2.0 - ascent, col, &label);
+        if let Some(col) = f.mark(v, i) {
+            c.rect(bx, by + bh, bw, 4.0, col);
+        }
     }
     // stretched hand shapes: orange bar under the tab
     if v == f.e.voice {
@@ -831,7 +974,7 @@ fn music_sub(ch: char) -> Option<(char, f32, f32)> {
 }
 
 /// UI text where ♯ ♭ ♮ ♩ are drawn with Bravura (the UI font has no such glyphs).
-fn draw_ui_with_music(c: &mut Canvas, x: f32, y: f32, px: f32, col: Rgb, s: &str) -> f32 {
+pub fn draw_ui_with_music(c: &mut Canvas, x: f32, y: f32, px: f32, col: Rgb, s: &str) -> f32 {
     let mut pen = x;
     let baseline = y + ui().ascent(px);
     for ch in s.chars() {
@@ -861,7 +1004,7 @@ fn item(text: impl Into<String>, col: Rgb) -> Item {
     Item { text: text.into(), col, bold: false, joined: false }
 }
 
-fn width_ui_with_music(c: &mut Canvas, px: f32, s: &str) -> f32 {
+pub fn width_ui_with_music(c: &mut Canvas, px: f32, s: &str) -> f32 {
     // measure by drawing off screen: keeps one code path for mixed text and music glyphs
     draw_ui_with_music(c, -10_000.0, -10_000.0, px, Rgb(0, 0, 0), s)
 }
@@ -952,17 +1095,35 @@ fn draw_status(f: &Frame, c: &mut Canvas) {
         },
         _ => item("", t.ink),
     };
+    let new_len = e.new_note_len(v, e.cursor_tick());
     // the bar the cursor is in
     let bs = e.score.bar_at(e.cursor_tick()).settings;
+    let ex = &e.score.exercise;
+    let key = if ex.solve {
+        format!("{} {}", crate::counterpoint::tonic_name(bs.key_fifths, ex.mode), ex.mode.name())
+    } else {
+        key_name(bs.key_fifths)
+    };
     let line = [
         Item { text: VOICE_NAMES[v].into(), col: t.voices[v], bold: true, joined: false },
+        Item { joined: true, ..item(if e.score.exercise.solve && v == e.score.exercise.cantus { "(cantus)" } else { "" }, t.dim) },
         Item { joined: true, ..item(note, t.ink) },
         tabinfo,
         item(format!("{}/{}", bs.beats_per_bar, bs.beat_unit), t.dim),
-        item(key_name(bs.key_fifths), t.dim),
-        item(format!("new notes {}", e.default_dur_at(e.cursor_tick()).name()), t.dim),
+        item(key, t.dim),
+        item(format!("new notes {}{}", new_len.0.name(), if new_len.1 { " dotted" } else { "" }), t.dim),
     ];
-    draw_items(c, m, 24.0, y1, max_x, t.line, &line);
+    if e.selection.is_some() {
+        // what the buttons do now
+        let mut items = vec![Item { text: e.selection_text(), col: t.accent, bold: true, joined: false }];
+        items.extend(["A copy", "B cut", "X clear", "Y tools", "Start play", "Up/Down move"].map(|s| item(s, t.ink)));
+        draw_items(c, m, 24.0, y1, max_x, t.line, &items);
+    } else if e.select_held {
+        let items = ["Left/Right select", "X bar", "A paste", "B undo", "Y tools", "Up/Down octave"].map(|s| item(s, t.ink));
+        draw_items(c, m, 24.0, y1, max_x, t.line, &items);
+    } else {
+        draw_items(c, m, 24.0, y1, max_x, t.line, &line);
+    }
 
     if !e.message.is_empty() {
         let w = ui_bold().measure(m.px, &e.message);
@@ -971,11 +1132,9 @@ fn draw_status(f: &Frame, c: &mut Canvas) {
     }
 }
 
-const DIALOG: (f32, f32, f32, f32) = (40.0, 36.0, 944.0, 696.0);
-
 /// Draws the dialog frame and title; returns the y range for its list.
 fn draw_dialog(c: &mut Canvas, t: &Theme, m: &Metrics, title: &str, hint: &str) -> (f32, f32) {
-    let (x, y, w, h) = DIALOG;
+    let (x, y, w, h) = m.dialog();
     c.rect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, t.line);
     c.rect(x, y, w, h, t.panel);
     c.draw_text(ui_bold(), m.px, x + 28.0, y + 16.0, t.ink, title);
@@ -995,59 +1154,63 @@ fn draw_settings(e: &Editor, c: &mut Canvas, m: &Metrics) {
     if st.help {
         return draw_help(e, c, m);
     }
-    let (x, _, w, _) = DIALOG;
+    let (x, _, w, _) = m.dialog();
     let editing = st.title_pos.is_some();
-    let hint = if editing { "Up/Down letter  Left/Right move  B delete  A done" } else { "FN1 or B close" };
-    let (list_top, list_bottom) = draw_dialog(c, t, m, "Settings", hint);
-
-    // lay out headings and rows, then scroll so the selected row is visible
-    let row_h = m.line_h + 2.0;
-    let head_h = m.line_h;
-    let mut items: Vec<(f32, Option<usize>, String)> = Vec::new(); // (y in list, row, heading)
-    let mut y = 0.0;
-    for (i, _) in ROWS.iter().enumerate() {
-        let head = match SECTIONS.iter().find(|s| s.0 == i) {
-            Some((0, _)) => Some(format!("Bar {} and after", st.bar + 1)),
-            Some((_, name)) => Some(name.to_string()),
-            None => None,
-        };
-        if let Some(head) = head {
-            y += if i == 0 { 0.0 } else { m.px * 0.4 };
-            items.push((y, None, head));
-            y += head_h;
-        }
-        items.push((y, Some(i), String::new()));
-        y += row_h;
+    let hint = if editing {
+        "Up/Down letter  Left/Right move  B delete  A done"
+    } else if st.page == Page::Home {
+        "A open  B close"
+    } else {
+        "B back  FN1 close"
+    };
+    let title = match st.page {
+        Page::KeyTime => format!("Key and time, bar {} on", st.bar + 1),
+        p => p.name().to_string(),
+    };
+    let title = if editing { "Title".to_string() } else { title };
+    let (list_top, bottom) = draw_dialog(c, t, m, &title, hint);
+    // a line about the selected row, or the message of the last action
+    let foot_y = bottom - m.line_h;
+    let list_bottom = foot_y - 14.0;
+    c.line(x + 28.0, foot_y - 8.0, x + w - 28.0, foot_y - 8.0, 2.0, t.line);
+    let (foot, foot_col) = if e.message.is_empty() { (st.row().hint(), t.dim) } else { (e.message.as_str(), t.accent) };
+    if let Some(line) = wrap(c, m.px, w - 56.0, foot).first() {
+        draw_ui_with_music(c, x + 28.0, foot_y, m.px, foot_col, line);
     }
+
+    // scroll so the selected row is visible (only needed with large text)
+    let rows = st.page.rows();
+    let row_h = m.line_h + if st.page == Page::Home { 8.0 } else { 6.0 };
+    let items: Vec<(f32, Row)> = rows.iter().enumerate().map(|(i, &r)| (i as f32 * row_h, r)).collect();
+    let y = rows.len() as f32 * row_h;
     let avail = list_bottom - list_top;
-    let sel_y = items.iter().find(|it| it.1 == Some(st.row)).map(|it| it.0).unwrap_or(0.0);
+    let sel_y = st.row as f32 * row_h;
     // scroll by whole items, so no row is cut off at the top
-    let want = scroll_for(y, avail, sel_y - head_h, sel_y + row_h);
+    let want = scroll_for(y, avail, sel_y, sel_y + row_h);
     let mut scroll = items.iter().map(|it| it.0).find(|&iy| iy >= want - 0.5).unwrap_or(0.0);
     if sel_y + row_h - scroll > avail {
         scroll = items.iter().map(|it| it.0).find(|&iy| sel_y + row_h - iy <= avail).unwrap_or(sel_y);
     }
 
-    let label_w = ROWS.iter().map(|r| ui().measure(m.px, r.label())).fold(0.0, f32::max);
+    let label_w = rows.iter().map(|r| ui().measure(m.px, r.label())).fold(0.0, f32::max);
     let vx = x + 44.0 + label_w + m.px * 1.2;
     let arrow_w = m.px;
-    for (iy, row, head) in items {
+    for (i, (iy, row)) in items.into_iter().enumerate() {
         let ry = list_top + iy - scroll;
         if ry < list_top - 1.0 || ry + m.line_h > list_bottom + 1.0 {
             continue;
         }
-        let Some(i) = row else {
-            c.draw_text(ui_bold(), m.px, x + 28.0, ry, t.accent, &head);
-            continue;
-        };
-        let row = ROWS[i];
         let selected = i == st.row;
         if selected {
-            c.rect(x + 16.0, ry - 4.0, w - 32.0, row_h - 2.0, t.bg.mix(t.voices[2], 0.28));
+            c.rect(x + 16.0, ry - 4.0, w - 32.0, m.line_h, t.bg.mix(t.voices[2], 0.28));
         }
         c.draw_text(ui(), m.px, x + 44.0, ry, if selected { t.ink } else { t.dim }, row.label());
         let value = e.setting_value(row);
-        if selected && row.is_action() {
+        if matches!(row, Row::Page(_) | Row::Chords | Row::Tools) {
+            // opens a page: a summary, and an arrow at the right
+            draw_ui_with_music(c, vx + arrow_w, ry, m.px, if selected { t.ink } else { t.dim }, &value);
+            c.draw_text_aligned(ui_bold(), m.px, x + w - 32.0, ry, Align::Right, t.accent, "\u{203A}");
+        } else if selected && row.is_action() {
             draw_ui_with_music(c, vx + arrow_w, ry, m.px, t.accent, &value);
         } else if selected && !editing {
             c.draw_text(ui_bold(), m.px, vx, ry, t.accent, "\u{2039}");
@@ -1065,13 +1228,38 @@ fn draw_settings(e: &Editor, c: &mut Canvas, m: &Metrics) {
             c.rect(ux, ry + m.px * 1.1, uw, 4.0, t.voices[0]);
         }
     }
-    draw_scroll_marks(c, t, list_top, list_bottom, scroll > 0.5, scroll + avail < y - 0.5);
+    draw_scroll_marks(c, t, x + w, list_top, list_bottom, scroll > 0.5, scroll + avail < y - 0.5);
+}
+
+/// The tools panel: what each tool does to the selection.
+fn draw_tools(e: &Editor, c: &mut Canvas, m: &Metrics) {
+    let Some(sel) = e.tools else { return };
+    let t = e.theme();
+    let (x, _, w, _) = m.dialog();
+    let (top, bottom) = draw_dialog(c, t, m, &format!("Tools for {}", e.selection_text()), "A do it  B back");
+    let foot_y = bottom - m.line_h;
+    let list_bottom = foot_y - 14.0;
+    c.line(x + 28.0, foot_y - 8.0, x + w - 28.0, foot_y - 8.0, 2.0, t.line);
+    if let Some(line) = wrap(c, m.px, w - 56.0, Tool::ALL[sel].hint()).first() {
+        draw_ui_with_music(c, x + 28.0, foot_y, m.px, t.dim, line);
+    }
+    let row_h = m.line_h + 2.0;
+    let visible = (((list_bottom - top) / row_h).floor() as usize).clamp(1, Tool::ALL.len());
+    let first = sel.saturating_sub(visible / 2).min(Tool::ALL.len() - visible);
+    for (k, tool) in Tool::ALL.iter().enumerate().skip(first).take(visible) {
+        let y = top + (k - first) as f32 * row_h;
+        if k == sel {
+            c.rect(x + 16.0, y - 4.0, w - 32.0, m.line_h, t.bg.mix(t.voices[2], 0.28));
+        }
+        c.draw_text(ui(), m.px, x + 44.0, y, if k == sel { t.ink } else { t.ink.mix(t.dim, 0.5) }, tool.label());
+        c.draw_text_aligned(ui(), m.px, x + w - 44.0, y, Align::Right, t.dim, tool.keys());
+    }
+    draw_scroll_marks(c, t, x + w, top, list_bottom, first > 0, first + visible < Tool::ALL.len());
 }
 
 /// Small arrows at the dialog's right edge when the list continues above or below.
-fn draw_scroll_marks(c: &mut Canvas, t: &Theme, top: f32, bottom: f32, up: bool, down: bool) {
-    let (x, _, w, _) = DIALOG;
-    let ax = x + w - 18.0;
+fn draw_scroll_marks(c: &mut Canvas, t: &Theme, right: f32, top: f32, bottom: f32, up: bool, down: bool) {
+    let ax = right - 18.0;
     // small triangles drawn line by line (the UI font has no arrow glyphs)
     for i in 0..9 {
         let half = i as f32;
@@ -1085,9 +1273,9 @@ fn draw_scroll_marks(c: &mut Canvas, t: &Theme, top: f32, bottom: f32, up: bool,
 }
 
 /// Button, action and desktop key for the controls page.
-const CONTROLS: [(&str, &str, &str); 14] = [
+const CONTROLS: [(&str, &str, &str); 22] = [
     ("Left / Right", "previous / next note", "arrows"),
-    ("Up / Down", "note up / down a semitone", "arrows"),
+    ("Up / Down", "note up / down (half steps or in key)", "arrows"),
     ("A", "add a note", "L"),
     ("B", "delete the note", "K"),
     ("X", "sharp / flat / natural", "I"),
@@ -1095,20 +1283,28 @@ const CONTROLS: [(&str, &str, &str); 14] = [
     ("L1 / R1", "previous / next voice", "Q / E"),
     ("L2 / R2", "shorter / longer", "1 / 3"),
     ("Select", "note / rest", "Shift"),
-    ("Start", "play / stop (click and count-in: FN1 > Metronome)", "Enter"),
-    ("FN1", "settings", "Tab"),
-    ("FN2", "guitar string (tab views)", "O"),
+    ("Hold Select", "and press:", ""),
+    ("  + L / R", "select notes", ""),
+    ("  + X", "select the bar", ""),
+    ("  + R1 / L1", "all voices / one voice", ""),
+    ("  + A / B", "paste / undo", ""),
+    ("  + Y", "tools: copy, invert ...", ""),
+    ("  + Up / Dn", "octave up / down", ""),
+    ("Start", "play / stop", "Enter"),
+    ("FN1 / Menu+X", "menu", "Tab"),
+    ("FN2 / Menu+Y", "guitar string (tab views)", "O"),
+    ("", "next mistake (solve mode)", ""),
     ("Menu", "save and quit", "Esc"),
     ("", "true size window (desktop)", "T"),
 ];
 
 fn help_rows(e: &Editor) -> Vec<(&'static str, &'static str, &'static str)> {
-    CONTROLS.iter().copied().filter(|r| e.desktop_keys || !r.0.is_empty()).collect()
+    CONTROLS.iter().copied().filter(|r| e.desktop_keys || r.2 != "T").collect()
 }
 
 /// How many controls rows fit on the page.
 fn help_visible(m: &Metrics) -> usize {
-    let (_, y, _, h) = DIALOG;
+    let (_, y, _, h) = m.dialog();
     let list = (y + h - 12.0) - (y + 16.0 + m.line_h + 12.0) - m.line_h; // minus the column heads
     (list / help_row_h(m)).floor().max(1.0) as usize
 }
@@ -1127,11 +1323,11 @@ fn clamp_help_scroll(e: &mut Editor, m: &Metrics) {
 
 fn draw_help(e: &Editor, c: &mut Canvas, m: &Metrics) {
     let t = e.theme();
-    let (x, _, w, _) = DIALOG;
+    let (x, _, w, _) = m.dialog();
     let rows = help_rows(e);
     let visible = help_visible(m);
     let hint = if rows.len() > visible { "Up/Down scroll  B close" } else { "B close" };
-    let (list_top, list_bottom) = draw_dialog(c, t, m, "Controls", hint);
+    let (list_top, list_bottom) = draw_dialog(c, t, m, "All buttons", hint);
     let right = x + w - 28.0;
     let button_w = rows.iter().map(|r| ui_bold().measure(m.px, r.0)).fold(ui_bold().measure(m.px, "Button"), f32::max);
     let ax = x + 28.0 + button_w + m.px;
@@ -1151,15 +1347,20 @@ fn draw_help(e: &Editor, c: &mut Canvas, m: &Metrics) {
         }
         ry += help_row_h(m);
     }
-    draw_scroll_marks(c, t, list_top + m.line_h, list_bottom, scroll > 0, scroll + visible < rows.len());
+    draw_scroll_marks(c, t, x + w, list_top + m.line_h, list_bottom, scroll > 0, scroll + visible < rows.len());
 }
 
 /// The open screen: one entry per song, title on the first line, dates on the second.
 fn draw_browser(e: &Editor, c: &mut Canvas, m: &Metrics) {
     let Some(br) = &e.browser else { return };
     let t = e.theme();
-    let (x, _, w, _) = DIALOG;
-    let (top, bottom) = draw_dialog(c, t, m, "Open", "A open  B back");
+    let hint = match () {
+        _ if br.songs.is_empty() => "B back",
+        _ if br.confirm => "A delete  B keep",
+        _ => "A open  X delete  B back",
+    };
+    let (x, _, w, _) = m.dialog();
+    let (top, bottom) = draw_dialog(c, t, m, "Song library", hint);
     if br.songs.is_empty() {
         c.draw_text(ui(), m.px, x + 28.0, top, t.dim, "No songs yet");
         return;
@@ -1182,10 +1383,37 @@ fn draw_browser(e: &Editor, c: &mut Canvas, m: &Metrics) {
             crate::library::format_time(song.created),
             crate::library::format_time(song.updated)
         );
-        draw_ui_with_music(c, x + 44.0, y + m.line_h, m.px, t.dim, &dates);
+        // the question takes the place of the dates
+        let (col, line) = match () {
+            _ if selected && br.confirm => (t.warn, "Delete this song for good?"),
+            _ if selected && br.failed => (t.warn, "Could not delete this song"),
+            _ => (t.dim, dates.as_str()),
+        };
+        draw_ui_with_music(c, x + 44.0, y + m.line_h, m.px, col, line);
         y += entry_h;
     }
-    draw_scroll_marks(c, t, top, bottom, first > 0, first + visible < br.songs.len());
+    draw_scroll_marks(c, t, x + w, top, bottom, first > 0, first + visible < br.songs.len());
+}
+
+/// Solve mode: interval numbers with the cantus; dissonances stand out.
+fn draw_intervals(f: &Frame, c: &mut Canvas) {
+    let Some(y) = f.g.interval_y else { return };
+    let (score, t) = (&f.e.score, f.t);
+    let cantus = score.exercise.cantus;
+    // on the cantus itself: the numbers of the first other voice with notes
+    let other = (0..4).find(|&v| v != cantus && score.voices[v].notes.iter().any(|n| n.step.is_some()));
+    let voice = if f.e.voice != cantus { Some(f.e.voice) } else { other };
+    let Some(voice) = voice else { return };
+    if STAFF_X0 + ui().measure(f.m.px, "Interval") < f.x0 - 30.0 {
+        c.draw_text(ui(), f.m.px, STAFF_X0, y, t.dim, "Interval");
+    }
+    for (tick, n, consonant) in crate::counterpoint::intervals(score, voice, cantus) {
+        let x = f.sx(tick as f64);
+        if f.visible(x) {
+            let col = if consonant { t.dim } else { t.accent };
+            c.draw_text_aligned(ui(), f.m.px, x, y, Align::Center, col, &n.to_string());
+        }
+    }
 }
 
 /// Chord symbols on their own row above the score (or tab), at their ticks.
@@ -1212,7 +1440,7 @@ fn draw_chord_panel(e: &Editor, c: &mut Canvas, m: &Metrics) {
     use crate::chord_panel::{CROWS, CSECTIONS};
     let t = e.theme();
     let p = &e.chord_panel;
-    let (x, _, w, _) = DIALOG;
+    let (x, _, w, _) = m.dialog();
     let key = e.score.bar_at(e.cursor_tick()).settings.key_fifths;
     let title = format!("Chords in {}", key_name(key).split(" (").next().unwrap_or(""));
     let (top, bottom) = draw_dialog(c, t, m, &title, "B back");
@@ -1276,7 +1504,7 @@ fn draw_chord_panel(e: &Editor, c: &mut Canvas, m: &Metrics) {
         let row = CROWS[i];
         let selected = i == p.row;
         if selected {
-            c.rect(x + 16.0, ry - 4.0, w - 32.0, row_h - 2.0, t.bg.mix(t.voices[2], 0.28));
+            c.rect(x + 16.0, ry - 4.0, w - 32.0, m.line_h, t.bg.mix(t.voices[2], 0.28));
         }
         c.draw_text(ui(), m.px, x + 44.0, ry, if selected { t.ink } else { t.dim }, row.label());
         let value = e.chord_value(row);
@@ -1290,5 +1518,5 @@ fn draw_chord_panel(e: &Editor, c: &mut Canvas, m: &Metrics) {
             draw_ui_with_music(c, vx + arrow_w, ry, m.px, t.ink, &value);
         }
     }
-    draw_scroll_marks(c, t, top, list_bottom, scroll > 0.5, scroll + avail < y - 0.5);
+    draw_scroll_marks(c, t, x + w, top, list_bottom, scroll > 0.5, scroll + avail < y - 0.5);
 }

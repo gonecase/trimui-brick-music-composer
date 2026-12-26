@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const SONGS_DIR: &str = "songs";
 const EXT: &str = ".satb.json";
 
-/// What the open screen shows for one song.
+/// What the song library shows for one song.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SongInfo {
     /// File name inside the songs folder.
@@ -29,6 +29,12 @@ pub fn songs_dir(data: &Path) -> PathBuf {
 pub fn load(path: &Path) -> Result<Score, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+/// Delete a song's file for good.
+pub fn delete(data: &Path, file: &str) -> Result<(), String> {
+    let path = songs_dir(data).join(file);
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// All songs, most recently updated first. Files that do not parse are skipped.
@@ -78,7 +84,7 @@ pub fn format_time(secs: u64) -> String {
 }
 
 /// Seconds east of UTC for the local time zone at `secs`.
-fn local_offset(secs: u64) -> i64 {
+pub fn local_offset(secs: u64) -> i64 {
     let t = secs as libc::time_t;
     // SAFETY: localtime_r only writes the tm struct we pass, and t is a valid time_t.
     unsafe {
@@ -91,7 +97,7 @@ fn local_offset(secs: u64) -> i64 {
 }
 
 /// Year, month (1-12), day from days since 1970-01-01 (Howard Hinnant's algorithm).
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

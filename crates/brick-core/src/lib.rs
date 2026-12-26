@@ -10,7 +10,7 @@ pub mod theme;
 
 pub use canvas::{Canvas, Rgb};
 pub use font::{music, ui, ui_bold, Align, Font};
-pub use input::{Button, Input, Repeater};
+pub use input::{Button, Input, MenuChords, Repeater};
 pub use theme::{theme_index, Theme, THEMES};
 
 /// Native Brick screen size. Apps always draw at this size; the desktop window scales it.

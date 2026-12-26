@@ -1,0 +1,820 @@
+//! The trainer: the piece on screen, reading and listening, rating, and what is saved.
+
+use crate::course::{self, Place, STEPS, UNITS};
+use crate::menu::Menu;
+use crate::music::{generate, key_title, position_name, tempo_for, unlock, Piece, Request, MAX_LEVEL, MAX_POSITION, TPQ};
+use crate::progress::{track, Entry, Progress, RATINGS};
+use brick_audio::{ClickEvent, ClickLevel, Instrument, NoteEvent, SharedSynth, SAMPLE_RATE};
+use brick_core::{theme_index, App, Button, Canvas, Input, Theme, THEMES};
+use satb::metronome::Metronome;
+use satb::model::{BarSettings, Score};
+use satb::names::Rng;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const PREFS: &str = "prefs.json";
+pub const TEMPO_RANGE: (u32, u32) = (30, 200);
+/// Most volumes go up to this, in percent.
+pub const VOLUME_MAX: u32 = 200;
+pub const ZOOM_RANGE: (u32, u32) = (70, 160);
+
+/// Is the music heard while you read?
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Guide {
+    #[default]
+    Off,
+    Quiet,
+    Full,
+}
+
+/// Choices, saved in prefs.json. Missing ones (from an older version) get their default.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Prefs {
+    /// Free practice, instead of the course.
+    pub free: bool,
+    /// Unit and step (from 1) chosen by hand; otherwise the history says where to go on.
+    pub place: Option<(String, usize)>,
+    /// Seconds to look over a new piece before the count-in.
+    pub scan: u32,
+    /// Hide the bar that you are in.
+    pub look_ahead: bool,
+    pub request: Request,
+    /// Beats per minute; `None` follows the level.
+    pub tempo: Option<u32>,
+    pub theme: String,
+    pub text_zoom: u32,
+    pub notation_zoom: u32,
+    /// Lines of music on screen.
+    pub lines: u32,
+    /// Most bars on a line.
+    pub line_bars: u32,
+    pub tab: bool,
+    /// Show the line that moves with the beat.
+    pub playhead: bool,
+    pub metronome: Metronome,
+    pub guitar: bool,
+    pub guide: Guide,
+    pub octave_up: bool,
+    pub volume: u32,
+    pub music_volume: u32,
+    pub learn: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            free: false,
+            place: None,
+            scan: 10,
+            look_ahead: false,
+            request: Request::default(),
+            tempo: None,
+            theme: THEMES[0].name.into(),
+            text_zoom: 100,
+            notation_zoom: 100,
+            lines: 2,
+            line_bars: 4,
+            tab: false,
+            playhead: true,
+            metronome: Metronome { on: true, count_in: 1, ..Default::default() },
+            guitar: true,
+            guide: Guide::Off,
+            octave_up: false,
+            volume: 100,
+            music_volume: 100,
+            learn: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// You play, the metronome counts.
+    Read,
+    /// The app plays.
+    Listen,
+}
+
+/// A run through the piece.
+#[derive(Clone, Copy, Debug)]
+pub struct Run {
+    pub mode: Mode,
+    pub from: u32,
+    /// Samples before the music starts.
+    offset: u64,
+    /// Where the count-in starts, in ticks; before it you look over the piece.
+    ready: f64,
+    samples_per_tick: f64,
+    /// Last known place, in ticks (below `from` during the count-in).
+    pub at: f64,
+}
+
+pub struct Trainer {
+    pub prefs: Prefs,
+    pub progress: Progress,
+    pub piece: Piece,
+    /// Level the piece was written for, and what it is counted for.
+    pub level: f32,
+    /// Place in the course the piece is for; none in free practice.
+    pub lesson: Option<Place>,
+    /// Tab is on screen.
+    pub tab: bool,
+    track: String,
+    pub tempo: u32,
+    /// Bar where Start and A begin.
+    pub bar: usize,
+    pub run: Option<Run>,
+    /// Bars, time and tries of this piece so far.
+    bars_read: u32,
+    seconds: f32,
+    pub tries: u32,
+    /// Chosen answer, while asking how it was.
+    pub rating: Option<usize>,
+    pub menu: Option<Menu>,
+    /// Page of the progress screen, if open.
+    pub stats: Option<usize>,
+    pub message: String,
+    pub callout: Option<(Button, String)>,
+    /// First line of music shown; glides when it changes.
+    pub(crate) scroll: f32,
+    pub(crate) scrolling: bool,
+    pub(crate) last_draw: Option<Instant>,
+    pub(crate) desktop_keys: bool,
+    pub(crate) menu_rows: [usize; crate::menu::Page::ALL.len()],
+    /// Level chosen in the menu; counts when the menu closes.
+    pub(crate) level_edit: Option<f32>,
+    /// The menu changed what should be written.
+    pub(crate) stale: bool,
+    rng: Rng,
+    synth: Option<SharedSynth>,
+    dir: Option<PathBuf>,
+    last_frame: Instant,
+    quit: bool,
+}
+
+impl Trainer {
+    pub fn new(seed: Option<u64>) -> Self {
+        let mut rng = seed.map_or_else(Rng::from_time, Rng::new);
+        let piece = generate(1, &Request::default(), &mut rng);
+        let mut t = Self {
+            prefs: Prefs::default(),
+            progress: Progress::default(),
+            piece,
+            level: 1.0,
+            lesson: None,
+            tab: false,
+            track: track(None),
+            tempo: 60,
+            bar: 0,
+            run: None,
+            bars_read: 0,
+            seconds: 0.0,
+            tries: 0,
+            rating: None,
+            menu: None,
+            stats: None,
+            message: String::new(),
+            callout: None,
+            scroll: 0.0,
+            scrolling: false,
+            last_draw: None,
+            desktop_keys: false,
+            menu_rows: Default::default(),
+            level_edit: None,
+            stale: false,
+            rng,
+            synth: None,
+            dir: None,
+            last_frame: Instant::now(),
+            quit: false,
+        };
+        t.new_piece();
+        t
+    }
+
+    pub fn with_synth(mut self, synth: SharedSynth) -> Self {
+        self.synth = Some(synth);
+        self.apply_sound();
+        self
+    }
+
+    /// Load preferences and history from `dir` (`<data>/sight`).
+    pub fn with_data(mut self, dir: PathBuf) -> Self {
+        let path = dir.join(PREFS);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            match serde_json::from_str::<Prefs>(&text) {
+                Ok(p) => self.prefs = p,
+                Err(e) => {
+                    log::warn!("prefs: {e}; starting with the defaults, the old file is kept");
+                    let _ = std::fs::copy(&path, dir.join("prefs.json.old"));
+                }
+            }
+        }
+        let p = &mut self.prefs;
+        p.text_zoom = p.text_zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+        p.notation_zoom = p.notation_zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+        p.lines = p.lines.clamp(1, 2);
+        p.scan = p.scan.min(60);
+        p.line_bars = p.line_bars.clamp(2, 4);
+        p.tempo = p.tempo.map(|t| t.clamp(TEMPO_RANGE.0, TEMPO_RANGE.1));
+        p.volume = p.volume.min(VOLUME_MAX);
+        p.music_volume = p.music_volume.min(VOLUME_MAX);
+        p.metronome.volume = p.metronome.volume.min(VOLUME_MAX);
+        p.request.position = p.request.position.map(|x| x.min(MAX_POSITION));
+        p.request.second = p.request.second.map(|x| x.min(MAX_POSITION));
+        p.request.key = p.request.key.map(|k| k.clamp(-7, 7));
+        p.request.bars = p.request.bars.map(|b| b.clamp(4, 32));
+        // a time signature from another version that this one cannot write
+        p.request.meter = p.request.meter.filter(|m| crate::music::Meter::ALL.contains(m));
+        self.progress = Progress::load(&dir);
+        self.dir = Some(dir);
+        self.apply_sound();
+        self.new_piece();
+        if self.progress.entries.is_empty() {
+            self.message = "Welcome! Start: read along. FN1: menu".into();
+        }
+        self
+    }
+
+    pub fn with_desktop_keys(mut self, on: bool) -> Self {
+        self.desktop_keys = on;
+        self
+    }
+
+    pub fn theme(&self) -> &'static Theme {
+        &THEMES[theme_index(&self.prefs.theme)]
+    }
+
+    pub fn save(&self) {
+        let Some(dir) = &self.dir else { return };
+        // write next to it, then rename: never half a file
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(dir)?;
+            let tmp = dir.join("prefs.json.tmp");
+            std::fs::write(&tmp, serde_json::to_string_pretty(&self.prefs)?)?;
+            std::fs::rename(tmp, dir.join(PREFS))
+        };
+        if let Err(e) = write() {
+            log::error!("prefs: {e}");
+        }
+    }
+
+    // ---- pieces ----------------------------------------------------------
+
+    /// Level for the chosen position, from the history.
+    pub fn current_level(&self) -> f32 {
+        self.progress.level(&track(self.prefs.request.position))
+    }
+
+    /// Place in the course: chosen by hand, or from the history.
+    pub fn current_place(&self) -> Place {
+        let chosen = self.prefs.place.as_ref().and_then(|(id, step)| {
+            Some(Place { unit: course::find(id)?, step: (*step).clamp(1, STEPS.len()) - 1 })
+        });
+        chosen.unwrap_or_else(|| course::place(&self.progress))
+    }
+
+    /// Other music of the same kind; the piece on screen is not rated.
+    pub(crate) fn new_music(&mut self) {
+        self.new_piece();
+        self.message = if self.lesson.is_some() { "New music, same step" } else { "New music, same level" }.into();
+    }
+
+    pub(crate) fn go_to(&mut self, at: Place) {
+        self.prefs.place = Some((UNITS[at.unit].id.into(), at.step + 1));
+        self.prefs.free = false;
+    }
+
+    /// Tempo that suits the piece.
+    pub(crate) fn suggested_tempo(&self) -> u32 {
+        let level = match self.lesson {
+            Some(at) => course::tempo_level(at),
+            None => self.level as u32,
+        };
+        tempo_for(level, self.piece.meter)
+    }
+
+    pub fn new_piece(&mut self) {
+        self.stop();
+        if self.prefs.free {
+            self.lesson = None;
+            self.track = track(self.prefs.request.position);
+            self.level = self.current_level();
+            self.piece = generate(self.level as u32, &self.prefs.request, &mut self.rng);
+        } else {
+            let at = self.current_place();
+            self.lesson = Some(at);
+            self.track = course::TRACK.into();
+            self.level = 0.0;
+            self.piece = course::write(at, &mut self.rng);
+        }
+        self.tempo = self.prefs.tempo.unwrap_or_else(|| self.suggested_tempo());
+        self.tab = self.prefs.tab && !self.piece.rhythm;
+        self.bar = 0;
+        self.scroll = 0.0;
+        (self.bars_read, self.seconds, self.tries) = (0, 0.0, 0);
+        self.rating = None;
+        self.stale = false;
+    }
+
+    /// The same music in the next position where it can be played.
+    pub(crate) fn other_position(&mut self, d: i32) {
+        let n = MAX_POSITION as i32 + 1;
+        let now = self.piece.bars[self.bar].position as i32;
+        let found = (1..n).map(|i| (now + d * i).rem_euclid(n) as u8).find_map(|p| self.piece.moved(p));
+        self.message = match found {
+            Some(p) => {
+                self.piece = p;
+                self.bar = 0;
+                format!("Same music, {}", place_name(self.piece.bars[0].position))
+            }
+            None if self.piece.rhythm => "A rhythm has no position".into(),
+            None => "This music fits in no other position".into(),
+        };
+    }
+
+    /// Set the level by hand; kept in the history like a rated piece.
+    pub(crate) fn set_level(&mut self, level: f32) {
+        let track = track(self.prefs.request.position);
+        let before = self.progress.level(&track);
+        let after = level.clamp(1.0, MAX_LEVEL as f32).floor();
+        if after == before.floor() {
+            return;
+        }
+        self.progress.add(Entry { time: satb::library::now(), track, level: before, after, ..Default::default() });
+        self.stale = true;
+    }
+
+    fn rate(&mut self, answer: usize) {
+        let rating = answer as u8 + 1;
+        let next = self.lesson.map(|at| at.after(rating, course::easy_run(&self.progress)));
+        let after = if self.lesson.is_some() { 0.0 } else { self.progress.next_level(&self.track, rating) };
+        let id = |p: Option<Place>| p.map_or(String::new(), |p| UNITS[p.unit].id.into());
+        let step = |p: Option<Place>| p.map_or(0, |p| p.step as u8 + 1);
+        let mut positions: Vec<u8> = self.piece.bars.iter().map(|b| b.position).collect();
+        positions.sort_unstable();
+        positions.dedup();
+        self.progress.add(Entry {
+            time: satb::library::now(),
+            track: self.track.clone(),
+            level: self.level,
+            after,
+            rating,
+            key: self.piece.bars[0].key,
+            minor: self.piece.bars[0].minor,
+            meter: self.piece.meter.name(),
+            tempo: self.tempo,
+            key_changes: self.piece.modulates(),
+            positions,
+            bars: self.bars_read,
+            seconds: self.seconds.round() as u32,
+            tries: self.tries,
+            unit: id(self.lesson),
+            step: step(self.lesson),
+            next_unit: id(next),
+            next_step: step(next),
+        });
+        let before = self.level;
+        let lesson = self.lesson;
+        if lesson.is_some() {
+            // from here on the history knows the place
+            self.prefs.place = None;
+            self.save();
+        }
+        self.new_piece();
+        let (was, now) = (before as u32, after as u32);
+        self.message = if self.progress.failed {
+            "Could not write the history to the card".into()
+        } else if let (Some(from), Some(to)) = (lesson, next) {
+            if from.unit != to.unit {
+                format!("Unit {}: {}", UNITS[to.unit].id, UNITS[to.unit].title())
+            } else if from == to {
+                format!("Once more: {}", to.step().name())
+            } else {
+                format!("{}: {}", to.step().name(), to.step().about())
+            }
+        } else if now > was {
+            format!("Level {now}: {}", unlock(now))
+        } else if now < was {
+            format!("Back to level {now}, take your time")
+        } else {
+            format!("Level {after:.1}, next piece")
+        };
+    }
+
+    // ---- sound -----------------------------------------------------------
+
+    /// Hand instrument and volumes to the synth.
+    pub(crate) fn apply_sound(&self) {
+        let Some(mut s) = self.synth.as_ref().and_then(|s| s.lock().ok()) else { return };
+        s.instrument = if self.prefs.guitar { Instrument::Guitar } else { Instrument::Tone };
+        s.master = self.prefs.volume as f32 / 100.0;
+        s.volumes = [self.prefs.music_volume as f32 / 100.0; brick_audio::CHANNELS];
+        s.click_volume = self.prefs.metronome.volume as f32 / 100.0;
+        s.click_sound = self.prefs.metronome.sound.sound();
+    }
+
+    pub(crate) fn preview_click(&self) {
+        let Some(mut s) = self.synth.as_ref().and_then(|s| s.lock().ok()) else { return };
+        if !s.is_playing() {
+            s.play_with_clicks(Vec::new(), vec![ClickEvent { start: 0, level: ClickLevel::Accent }]);
+        }
+    }
+
+    pub(crate) fn preview_note(&self) {
+        let Some(mut s) = self.synth.as_ref().and_then(|s| s.lock().ok()) else { return };
+        let first = self.piece.notes.iter().find_map(|n| n.pitches.first());
+        if let (false, Some(p)) = (s.is_playing(), first) {
+            s.preview(self.sounding(p.midi), 350, 0, None);
+        }
+    }
+
+    fn sounding(&self, midi: u8) -> u8 {
+        if self.prefs.octave_up { midi + 12 } else { midi }
+    }
+
+    pub fn start(&mut self, mode: Mode) {
+        // look over a piece before you read it for the first time
+        let scan = if mode == Mode::Read && self.tries == 0 { self.prefs.scan } else { 0 };
+        self.run_after(mode, scan);
+    }
+
+    fn run_after(&mut self, mode: Mode, scan: u32) {
+        self.stop();
+        self.message.clear();
+        let Some(synth) = self.synth.clone() else { return };
+        let first = self.piece.bars[self.bar].start;
+        // to listen, do not wait for the upbeat
+        let upbeat = mode == Mode::Listen && self.bar == 0 && self.piece.pickup;
+        let from = if upbeat { self.piece.notes[1].start } else { first };
+        let meter = self.piece.meter;
+        let spt = SAMPLE_RATE as f64 * 60.0 / (self.tempo as f64 * meter.pulse() as f64);
+
+        // clicks come from the shared metronome, which counts in ticks of a sixteenth
+        let scale = TPQ as f64 / satb::model::TPQ as f64;
+        let mut grid = Score::empty();
+        grid.set_settings(0, BarSettings { beats_per_bar: meter.beats, beat_unit: meter.unit, key_fifths: 0 });
+        let metronome = &self.prefs.metronome;
+        // when you read you always get a count-in, to know when to begin
+        let count_in = if mode == Mode::Read { metronome.count_in.max(1) } else { 0 };
+        let (count, before) = Metronome { count_in, ..*metronome }.count_in_clicks(&grid, 0);
+        let scan = scan as f64 * SAMPLE_RATE as f64 / spt; // in ticks
+        let lead = scan + count as f64 * scale;
+        let offset = (lead * spt) as u64;
+        let click = |t: f64, level| ClickEvent { start: (t * spt).max(0.0) as u64, level };
+        let mut clicks: Vec<ClickEvent> = before.into_iter().map(|(t, l)| click(scan + t * scale, l)).collect();
+        if metronome.on {
+            let end = (self.piece.total() - first) as f64 / scale;
+            let skip = (from - first) as f64;
+            let all = metronome.clicks(&grid, 0, end as u32).into_iter().map(|(t, l)| (t * scale - skip, l));
+            clicks.extend(all.filter(|x| x.0 > -0.01).map(|(t, l)| click(lead + t, l)));
+        }
+
+        let velocity = match (mode, self.prefs.guide) {
+            (Mode::Listen, _) | (_, Guide::Full) => 0.8,
+            (_, Guide::Quiet) => 0.25,
+            _ => 0.0,
+        };
+        let mut events: Vec<NoteEvent> = Vec::new();
+        if velocity > 0.0 {
+            let voices = [&self.piece.notes, &self.piece.bass];
+            let notes = voices.iter().flat_map(|v| v.iter().enumerate().map(move |(i, n)| (v, i, n)));
+            for (voice, i, n) in notes.filter(|(_, _, n)| n.start >= from && !n.tied) {
+                let held: u32 = voice[i + 1..].iter().take_while(|n| n.tied).map(|n| n.ticks).sum();
+                for p in &n.pitches {
+                    events.push(NoteEvent {
+                        start: offset + ((n.start - from) as f64 * spt) as u64,
+                        len: ((n.ticks + held) as f64 * spt * 0.95) as u64,
+                        midi: self.sounding(p.midi),
+                        velocity,
+                        pan: 0.0,
+                        channel: 0,
+                        string: (!self.prefs.octave_up).then_some(p.string),
+                    });
+                }
+            }
+        }
+        // a silent note at the end keeps the clock running to the last beat
+        let end = offset + ((self.piece.total() - from) as f64 * spt) as u64;
+        events.push(NoteEvent { start: end, len: 1, midi: 60, velocity: 0.0, pan: 0.0, channel: 0, string: None });
+        self.apply_sound();
+        if let Ok(mut s) = synth.lock() {
+            s.play_with_clicks(events, clicks);
+        }
+        if mode == Mode::Read {
+            self.tries += 1;
+        }
+        let ready = from as f64 - count as f64 * scale;
+        self.run = Some(Run { mode, from, offset, ready, samples_per_tick: spt, at: from as f64 - lead });
+    }
+
+    /// Stop playing, and count what was read.
+    pub fn stop(&mut self) {
+        let Some(run) = self.run.take() else { return };
+        if let Some(mut s) = self.synth.as_ref().and_then(|s| s.lock().ok()) {
+            s.stop();
+        }
+        if run.mode == Mode::Read {
+            let ticks = (run.at.min(self.piece.total() as f64) - run.from as f64).max(0.0);
+            self.bars_read += (ticks / self.piece.meter.ticks() as f64).round() as u32;
+            self.seconds += (ticks * run.samples_per_tick / SAMPLE_RATE as f64) as f32;
+        }
+    }
+
+    /// Follow the sound; at the end, ask how it was.
+    fn follow(&mut self) {
+        let Some(run) = &mut self.run else { return };
+        let position = self.synth.as_ref().and_then(|s| s.lock().ok()).and_then(|s| s.position());
+        let end = self.piece.total() as f64;
+        match position {
+            Some(p) => run.at = run.from as f64 + (p as f64 - run.offset as f64) / run.samples_per_tick,
+            None => run.at = end,
+        }
+        if run.at >= end {
+            let mode = run.mode;
+            self.stop();
+            self.bar = 0;
+            if mode == Mode::Read {
+                self.ask();
+            }
+        }
+    }
+
+    fn ask(&mut self) {
+        self.menu = None;
+        self.stats = None;
+        self.rating = Some(2);
+    }
+
+    /// Place to show: the running position, or the chosen bar.
+    pub fn here(&self) -> f64 {
+        match &self.run {
+            Some(r) => r.at.max(r.from as f64),
+            None => self.piece.bars[self.bar].start as f64,
+        }
+    }
+
+    /// Show the chosen bar at once, without gliding.
+    pub fn scroll_to_bar(&mut self) {
+        self.scroll = f32::MAX;
+    }
+
+    /// Seconds left to look over the piece.
+    pub fn scanning(&self) -> Option<u32> {
+        let r = self.run.as_ref().filter(|r| r.at < r.ready - 0.01)?;
+        Some(((r.ready - r.at) * r.samples_per_tick / SAMPLE_RATE as f64).ceil() as u32)
+    }
+
+    /// Look-ahead hides the bar you are in. It comes back after it, to check what you played.
+    pub fn hidden(&self, bar: usize) -> bool {
+        let reading = |r: &Run| r.mode == Mode::Read && r.at >= r.from as f64 && self.piece.bar_at(r.at as u32) == bar;
+        self.prefs.look_ahead && self.run.as_ref().is_some_and(reading)
+    }
+
+    /// Beats left of the count-in.
+    pub fn count_in(&self) -> Option<u32> {
+        let r = self.run.as_ref().filter(|r| r.at >= r.ready - 0.01 && r.at < r.from as f64)?;
+        Some(((r.from as f64 - r.at) / self.piece.meter.pulse() as f64).ceil() as u32)
+    }
+
+    // ---- buttons ---------------------------------------------------------
+
+    fn move_bar(&mut self, d: i32) {
+        self.bar = (self.bar as i32 + d).clamp(0, self.piece.bars.len() as i32 - 1) as usize;
+    }
+
+    fn change_tempo(&mut self, d: i32) {
+        self.tempo = ((self.tempo as i32 + d).clamp(TEMPO_RANGE.0 as i32, TEMPO_RANGE.1 as i32)) as u32;
+        // with a fixed tempo, this is the new one
+        if self.prefs.tempo.is_some() {
+            self.prefs.tempo = Some(self.tempo);
+        }
+        self.message = format!("{} beats per minute", self.tempo);
+    }
+
+    /// Positions in the order of L1 and R1: by level, open, I to XII.
+    pub(crate) fn step_position(now: Option<u8>, d: i32) -> Option<u8> {
+        let i = now.map_or(0, |p| p as i32 + 1) + d;
+        let i = i.rem_euclid(MAX_POSITION as i32 + 2);
+        (i > 0).then_some((i - 1) as u8)
+    }
+
+    /// L1 and R1: another step of the course, or another position in free practice.
+    fn next_place(&mut self, d: i32) {
+        if self.prefs.free {
+            return self.lock_position(d);
+        }
+        let at = self.current_place().moved(d);
+        self.go_to(at);
+        self.new_piece();
+        let unit = &UNITS[at.unit];
+        self.message = format!("{} {}: {}", unit.id, at.step().name(), unit.title());
+    }
+
+    fn lock_position(&mut self, d: i32) {
+        self.prefs.request.position = Self::step_position(self.prefs.request.position, d);
+        self.new_piece();
+        self.message = match self.prefs.request.position {
+            None => format!("Positions by level, level {}", self.level as u32),
+            Some(p) => format!("Locked to {}, level {}", place_name(p), self.level as u32),
+        };
+    }
+
+    /// Progress, with the map of the course first when you are in it.
+    pub(crate) fn open_stats(&mut self) {
+        self.stats = Some(self.prefs.free as usize);
+    }
+
+    fn handle(&mut self, b: Button) {
+        if let Some(sel) = self.rating {
+            match b {
+                Button::Up => self.rating = Some(sel.saturating_sub(1)),
+                Button::Down => self.rating = Some((sel + 1).min(RATINGS.len() - 1)),
+                Button::A => self.rate(sel),
+                Button::B | Button::Menu => self.rating = None,
+                Button::X => {
+                    self.rating = None;
+                    self.start(Mode::Listen);
+                }
+                Button::Select => self.new_music(),
+                Button::Y => {
+                    self.rating = None;
+                    self.other_position(1);
+                }
+                Button::Start => {
+                    self.rating = None;
+                    self.start(Mode::Read);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(page) = self.stats {
+            match b {
+                Button::Left | Button::L1 => self.stats = Some(page.saturating_sub(1)),
+                Button::Right | Button::R1 => self.stats = Some((page + 1).min(crate::view::STATS_PAGES - 1)),
+                Button::A | Button::B | Button::Fn1 | Button::Fn2 | Button::Menu => self.stats = None,
+                _ => {}
+            }
+            return;
+        }
+        if self.menu.is_some() {
+            return self.menu_input(b);
+        }
+        if let Some(mode) = self.run.map(|r| r.mode) {
+            match b {
+                Button::Start if self.scanning().is_some() => {
+                    // seen enough: count in now
+                    self.stop();
+                    self.tries -= 1;
+                    self.run_after(Mode::Read, 0);
+                    return;
+                }
+                Button::X if self.scanning().is_some() => {
+                    // looked too long: other music, and the time to look starts again
+                    self.new_music();
+                    let message = std::mem::take(&mut self.message);
+                    self.start(Mode::Read);
+                    self.message = message;
+                    return;
+                }
+                Button::Start | Button::A | Button::B => {
+                    self.stop();
+                    self.message = if mode == Mode::Read { "Stopped. Select: rate it" } else { "Stopped" }.into();
+                    return;
+                }
+                // a slip on the other buttons does not disturb you
+                Button::Menu | Button::Fn1 | Button::Fn2 | Button::X => self.stop(),
+                _ => return,
+            }
+        }
+        match b {
+            Button::Start => self.start(Mode::Read),
+            Button::A => self.start(Mode::Listen),
+            Button::B => self.bar = 0,
+            Button::X => self.new_music(),
+            Button::Y if self.piece.rhythm => self.message = "A rhythm has no tab".into(),
+            Button::Y => {
+                self.tab = !self.tab;
+                self.prefs.tab = self.tab;
+            }
+            Button::Left => self.move_bar(-1),
+            Button::Right => self.move_bar(1),
+            Button::Up => self.move_bar(-(self.prefs.line_bars as i32)),
+            Button::Down => self.move_bar(self.prefs.line_bars as i32),
+            Button::L1 => self.next_place(-1),
+            Button::R1 => self.next_place(1),
+            Button::L2 => self.change_tempo(-4),
+            Button::R2 => self.change_tempo(4),
+            Button::Select if self.tries > 0 => self.ask(),
+            Button::Select => self.message = "Read it first with Start, then rate it".into(),
+            Button::Fn1 => self.open_menu(),
+            Button::Fn2 => self.open_stats(),
+            Button::Menu => {
+                self.save();
+                self.quit = true;
+            }
+        }
+    }
+
+    /// Learn mode: what the last button did.
+    fn explain(&self, b: Button, was: &Before) -> String {
+        if !self.message.is_empty() {
+            return self.message.clone();
+        }
+        if was.rating {
+            return match b {
+                Button::Up | Button::Down => format!("your answer: {}", RATINGS[self.rating.unwrap_or(2)]),
+                Button::B => "back to the piece, not rated".into(),
+                Button::X => "plays it so you can compare".into(),
+                Button::Start => "read it once more before you rate it".into(),
+                _ => "does nothing here".into(),
+            };
+        }
+        if was.stats {
+            return if self.stats.is_some() { "another page of your progress" } else { "closed your progress" }.into();
+        }
+        if let Some(m) = &self.menu {
+            let row = m.row();
+            return format!("{}: {}", row.label(), self.value(row));
+        }
+        if was.menu {
+            return "closed the menu".into();
+        }
+        let bar = self.piece.number(self.bar);
+        match b {
+            Button::Start if self.scanning().is_some() => "look the music over; Start again to begin now".into(),
+            Button::Start => format!("read from bar {bar}: count-in first, then play along"),
+            Button::A => format!("plays from bar {bar}, press again to stop"),
+            Button::Left | Button::Right | Button::Up | Button::Down if was.run => "stop first".into(),
+            Button::Left | Button::Right => format!("bar {bar}, reading starts here"),
+            Button::Up | Button::Down => format!("one line {}, bar {bar}", if b == Button::Up { "up" } else { "down" }),
+            Button::B => "back to the first bar".into(),
+            Button::Y => if self.tab { "shows the tab" } else { "hides the tab" }.into(),
+            Button::Select => "asks how it was".into(),
+            Button::Fn2 => "your progress".into(),
+            Button::Menu => "saves and quits: press Menu again to do it".into(),
+            _ => "stop first".into(),
+        }
+    }
+}
+
+struct Before {
+    rating: bool,
+    stats: bool,
+    menu: bool,
+    run: bool,
+}
+
+impl App for Trainer {
+    fn input(&mut self, input: Input) {
+        let b = match input {
+            Input::Press(b) | Input::Repeat(b) => b,
+            Input::Release(_) => return,
+        };
+        self.message.clear();
+        let was = Before { rating: self.rating.is_some(), stats: self.stats.is_some(), menu: self.menu.is_some(), run: self.run.is_some() };
+        // in learn mode the first press on Menu only explains it
+        let on_score = !(was.rating || was.stats || was.menu);
+        let explained = matches!(self.callout, Some((Button::Menu, _)));
+        if !(self.prefs.learn && on_score && b == Button::Menu && !explained) {
+            self.handle(b);
+        }
+        self.callout = self.prefs.learn.then(|| (b, self.explain(b, &was)));
+    }
+
+    fn update(&mut self) -> bool {
+        let running = self.run.is_some();
+        self.follow();
+        if running && self.run.is_none() {
+            return true; // it just ended
+        }
+        // 30 pictures a second are enough, and leave the processor time for the sound
+        if !(running || self.scrolling) || self.last_frame.elapsed() < Duration::from_millis(30) {
+            return false;
+        }
+        self.last_frame = Instant::now();
+        true
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas) {
+        crate::view::draw(self, canvas);
+    }
+
+    fn should_quit(&self) -> bool {
+        self.quit
+    }
+}
+
+/// "open position" or "position V".
+pub fn place_name(p: u8) -> String {
+    if p == 0 { "open position".into() } else { format!("position {}", position_name(p)) }
+}
+
+/// Title of the piece's key at a bar.
+pub fn key_at(p: &Piece, bar: usize) -> String {
+    key_title(p.bars[bar].key, p.bars[bar].minor)
+}

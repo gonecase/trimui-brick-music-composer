@@ -101,9 +101,90 @@ impl Repeater {
     }
 }
 
+/// Lets Menu act as a modifier: Menu + X is FN1 and Menu + Y is FN2. The stock firmware lets the
+/// user assign its own actions to the FN buttons, so apps need another way to reach them.
+///
+/// Menu pressed and released on its own is reported as a Menu press on release.
+#[derive(Default)]
+pub struct MenuChords {
+    menu_held: bool,
+    used: bool,
+    /// Chorded buttons still held, so their release maps like their press did.
+    chorded: Vec<Button>,
+}
+
+impl MenuChords {
+    fn target(b: Button) -> Option<Button> {
+        match b {
+            Button::X => Some(Button::Fn1),
+            Button::Y => Some(Button::Fn2),
+            _ => None,
+        }
+    }
+
+    /// Passes one input through, adding what the app should see to `out`.
+    pub fn filter(&mut self, input: Input, out: &mut Vec<Input>) {
+        match input {
+            Input::Press(Button::Menu) => {
+                self.menu_held = true;
+                self.used = false;
+            }
+            Input::Release(Button::Menu) => {
+                if self.menu_held && !self.used {
+                    out.push(Input::Press(Button::Menu));
+                    out.push(Input::Release(Button::Menu));
+                }
+                self.menu_held = false;
+            }
+            Input::Press(b) if self.menu_held => {
+                // any other button cancels the quit, so a slip never closes the app
+                self.used = true;
+                if let Some(t) = Self::target(b) {
+                    self.chorded.push(b);
+                    out.push(Input::Press(t));
+                }
+            }
+            Input::Repeat(_) if self.menu_held => {}
+            Input::Release(b) if self.chorded.contains(&b) => {
+                self.chorded.retain(|c| *c != b);
+                out.extend(Self::target(b).map(Input::Release));
+            }
+            other => out.push(other),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(inputs: &[Input]) -> Vec<Input> {
+        let mut chords = MenuChords::default();
+        let mut out = Vec::new();
+        for i in inputs {
+            chords.filter(*i, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn menu_alone_fires_on_release() {
+        use Input::*;
+        assert!(run(&[Press(Button::Menu)]).is_empty());
+        let tap = [Press(Button::Menu), Release(Button::Menu)];
+        assert_eq!(run(&tap), tap);
+    }
+
+    #[test]
+    fn menu_chords_replace_fn_buttons_and_never_quit() {
+        use Input::*;
+        let got = run(&[Press(Button::Menu), Press(Button::X), Release(Button::Menu), Release(Button::X)]);
+        assert_eq!(got, [Press(Button::Fn1), Release(Button::Fn1)]);
+        let got = run(&[Press(Button::Menu), Press(Button::Y), Release(Button::Y), Release(Button::Menu)]);
+        assert_eq!(got, [Press(Button::Fn2), Release(Button::Fn2)]);
+        assert_eq!(run(&[Press(Button::Menu), Press(Button::A), Release(Button::Menu)]), []);
+        assert_eq!(run(&[Press(Button::X), Release(Button::X)]), [Press(Button::X), Release(Button::X)]);
+    }
 
     #[test]
     fn repeats_after_delay_only_for_dpad() {

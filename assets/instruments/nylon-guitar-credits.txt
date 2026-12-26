@@ -1,0 +1,9 @@
+Nylon guitar (nylon.pack)
+
+Made from the University of Iowa Musical Instrument Samples, created by Lawrence Fritts,
+Electronic Music Studios, University of Iowa: https://theremin.music.uiowa.edu/MIS.html
+Guitar: Raimundo 118, played by Brian Penkrot, recorded December 11, 2011 by Shane Hoose and
+Zach Zubow.
+
+The site says the recordings "may be downloaded and used for any projects, without
+restrictions". For SATB they were cut into single notes, cleaned of low rumble, tuned and brought to the same level.

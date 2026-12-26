@@ -198,6 +198,9 @@ pub struct Score {
     /// Chord symbols on the line above the score, sorted by tick.
     #[serde(default)]
     pub chords: Vec<crate::chords::ChordMark>,
+    /// Counterpoint exercise: cantus voice, mode and species.
+    #[serde(default)]
+    pub exercise: crate::counterpoint::Exercise,
 }
 
 pub fn standard_tuning() -> Vec<u8> {
@@ -232,10 +235,11 @@ impl Score {
             created: 0,
             updated: 0,
             chords: Vec::new(),
+            exercise: Default::default(),
         }
     }
 
-    /// I - IV - V - I in C major, so a fresh start has something to look at and play.
+    /// I - IV - V - I in C major, for tests and snapshots.
     pub fn demo() -> Self {
         let h = Dur::Half;
         let mut s = Score::empty();

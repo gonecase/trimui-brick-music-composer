@@ -67,6 +67,18 @@ impl Canvas {
         }
     }
 
+    /// Curve from (x0, y0) to (x1, y1), pulled towards (cx, cy).
+    #[allow(clippy::too_many_arguments)]
+    pub fn curve(&mut self, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, width: f32, c: Rgb) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(x0, y0);
+        pb.quad_to(cx, cy, x1, y1);
+        if let Some(path) = pb.finish() {
+            let stroke = Stroke { width, ..Stroke::default() };
+            self.pm.stroke_path(&path, &paint(c), &stroke, Transform::identity(), None);
+        }
+    }
+
     /// Ellipse centred at (cx, cy), rotated by `deg`. `stroke` = None fills it.
     #[allow(clippy::too_many_arguments)]
     pub fn ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, deg: f32, c: Rgb, stroke: Option<f32>) {

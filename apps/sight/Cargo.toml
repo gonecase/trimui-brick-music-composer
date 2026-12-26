@@ -1,0 +1,15 @@
+[package]
+name = "sight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+brick-core.workspace = true
+brick-audio.workspace = true
+brick-sdl.workspace = true
+# note names, keys, metronome and text drawing are shared with the SATB sketcher
+satb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true

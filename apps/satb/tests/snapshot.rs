@@ -3,6 +3,7 @@
 use brick_core::{App, Button, Canvas, Input, SCREEN_H, SCREEN_W};
 use satb::editor::ViewMode;
 use satb::model::{BarSettings, Score};
+use satb::settings::{Page, Row};
 use satb::Editor;
 
 fn render(e: &mut Editor, name: &str) -> Canvas {
@@ -11,6 +12,34 @@ fn render(e: &mut Editor, name: &str) -> Canvas {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/snapshots");
     c.save_png(dir.join(format!("{name}.png"))).unwrap();
     c
+}
+
+/// Open the menu and move to a row with the buttons.
+fn go(e: &mut Editor, row: Row) {
+    if e.settings.is_some() {
+        e.input(Input::Press(Button::Fn1));
+    }
+    e.input(Input::Press(Button::Fn1));
+    let page = Page::of(row);
+    open(e, page);
+    go_row(e, row);
+}
+
+fn open(e: &mut Editor, page: Page) {
+    if page != Page::Home {
+        open(e, page.parent());
+        go_row(e, Row::Page(page));
+        e.input(Input::Press(Button::A));
+    }
+}
+
+fn go_row(e: &mut Editor, row: Row) {
+    for _ in 0..12 {
+        e.input(Input::Press(Button::Up));
+    }
+    while e.settings.as_ref().unwrap().row() != row {
+        e.input(Input::Press(Button::Down));
+    }
 }
 
 fn distinct_colors(c: &Canvas) -> usize {
@@ -37,6 +66,7 @@ fn edited_score() {
     e.input(Input::Press(Button::R1));
     e.input(Input::Press(Button::R1));
     e.input(Input::Press(Button::Select));
+    e.input(Input::Release(Button::Select));
     render(&mut e, "satb_edited");
 }
 
@@ -76,10 +106,14 @@ fn tab_unplayable_bass() {
 fn settings_screen() {
     let mut e = Editor::new(Score::demo());
     e.input(Input::Press(Button::Fn1));
-    e.input(Input::Press(Button::Down));
-    e.input(Input::Press(Button::Down));
+    render(&mut e, "satb_menu");
+    go(&mut e, Row::Key);
     e.input(Input::Press(Button::Right)); // key: G
     render(&mut e, "satb_settings");
+    go(&mut e, Row::UpDown);
+    render(&mut e, "satb_settings_updown");
+    go(&mut e, Row::Theme);
+    render(&mut e, "satb_menu_view");
 }
 
 #[test]
@@ -98,10 +132,7 @@ fn key_and_meter_changes() {
 #[test]
 fn controls_page() {
     let mut e = Editor::new(Score::demo()).with_desktop_keys(true);
-    e.input(Input::Press(Button::Fn1));
-    for _ in 0..40 {
-        e.input(Input::Press(Button::Down)); // last row: Controls
-    }
+    go(&mut e, Row::Controls);
     e.input(Input::Press(Button::A));
     assert!(e.settings.as_ref().unwrap().help);
     render(&mut e, "satb_controls");
@@ -140,14 +171,9 @@ fn zoom() {
     // big text: settings list scrolls, bars drop what does not fit
     let mut e = Editor::new(Score::demo()).with_desktop_keys(true);
     e.text_zoom = 160;
-    e.input(Input::Press(Button::Fn1));
-    for _ in 0..9 {
-        e.input(Input::Press(Button::Down));
-    }
+    go(&mut e, Row::TabZoom);
     render(&mut e, "satb_zoom_text_settings");
-    for _ in 0..10 {
-        e.input(Input::Press(Button::Down));
-    }
+    go(&mut e, Row::Controls);
     e.input(Input::Press(Button::A));
     for _ in 0..3 {
         e.input(Input::Press(Button::Down));
@@ -192,23 +218,47 @@ fn hidden_voice_and_open_screen() {
             satb::library::SongInfo { file: "b".into(), title: "Song 1".into(), created: 1_766_100_000, updated: 1_766_150_000 },
         ],
         sel: 1,
+        ..Default::default()
     });
     render(&mut e, "satb_open");
+    e.input(Input::Press(Button::X));
+    render(&mut e, "satb_delete");
 
     let mut e = Editor::new(Score::demo());
-    e.input(Input::Press(Button::Fn1));
-    for _ in 0..8 {
-        e.input(Input::Press(Button::Down));
-    }
+    go(&mut e, Row::Open);
     render(&mut e, "satb_settings_file");
 }
 
-/// Open Settings > Chords > Progressions.
-fn open_chords(e: &mut Editor) {
-    e.input(Input::Press(Button::Fn1));
-    for _ in 0..13 {
+#[test]
+fn selection_and_tools() {
+    let mut e = Editor::new(Score::demo());
+    e.input(Input::Press(Button::Select));
+    render(&mut e, "satb_select_held");
+    e.input(Input::Press(Button::Right));
+    e.input(Input::Release(Button::Select));
+    render(&mut e, "satb_selection");
+    e.input(Input::Press(Button::R1));
+    e.mode = ViewMode::Both;
+    e.input(Input::Press(Button::X)); // clears it in all voices
+    e.input(Input::Press(Button::Select));
+    e.input(Input::Press(Button::B)); // and back
+    e.input(Input::Press(Button::X));
+    e.input(Input::Press(Button::R1));
+    e.input(Input::Release(Button::Select));
+    assert_eq!(e.score.voices, Score::demo().voices);
+    e.message.clear();
+    render(&mut e, "satb_selection_all");
+    e.mode = ViewMode::Notation;
+    e.input(Input::Press(Button::Y));
+    for _ in 0..8 {
         e.input(Input::Press(Button::Down));
     }
+    render(&mut e, "satb_tools");
+}
+
+/// Open menu > Chords.
+fn open_chords(e: &mut Editor) {
+    go(e, Row::Chords);
     e.input(Input::Press(Button::A));
 }
 
@@ -264,12 +314,61 @@ fn chord_progression_minor_key_bass_only() {
 #[test]
 fn metronome_settings() {
     let mut e = Editor::new(Score::demo());
-    e.input(Input::Press(Button::Fn1));
-    let row = satb::settings::ROWS.iter().position(|r| *r == satb::settings::Row::Subdivide).unwrap();
-    for _ in 0..row {
-        e.input(Input::Press(Button::Down));
-    }
+    go(&mut e, Row::Subdivide);
     e.input(Input::Press(Button::Right));
     assert_eq!(e.metronome.subdivide, 2);
     render(&mut e, "satb_settings_metronome");
+}
+
+#[test]
+fn learn_mode() {
+    let mut e = Editor::new(Score::demo());
+    e.learn = true;
+    render(&mut e, "satb_learn_start");
+    e.input(Input::Press(Button::Right));
+    e.input(Input::Press(Button::Up));
+    render(&mut e, "satb_learn");
+    go(&mut e, Row::Staves);
+    e.input(Input::Press(Button::Right));
+    render(&mut e, "satb_learn_menu");
+    e.text_zoom = 160;
+    e.settings = None;
+    e.score.exercise.solve = true;
+    render(&mut e, "satb_learn_solve_zoom");
+}
+
+#[test]
+fn counterpoint_exercise() {
+    use satb::counterpoint::Mode;
+    use satb::model::{Dur, Note};
+    let mut e = Editor::new(Score::empty());
+    go(&mut e, Row::Generate);
+    render(&mut e, "satb_counterpoint_menu");
+    e.score.exercise.mode = Mode::Dorian;
+    let whole = |s: &[i32]| s.iter().map(|&x| Note::new(x, Dur::Whole)).collect::<Vec<_>>();
+    e.score.voices[3].notes = whole(&[-6, -4, -5, -6, -3, -4, -2, -3, -4, -5, -6]);
+    e.score.voices[1].notes = whole(&[5, 5, 5, 3, 4, 3, 5]);
+    go(&mut e, Row::Solve);
+    e.input(Input::Press(Button::Right)); // on
+    e.input(Input::Press(Button::Fn1));
+    render(&mut e, "satb_solve_summary");
+    e.input(Input::Press(Button::Fn2));
+    render(&mut e, "satb_solve");
+    go(&mut e, Row::Tips);
+    e.input(Input::Press(Button::Right)); // hidden
+    render(&mut e, "satb_solve_settings");
+    go(&mut e, Row::Intervals);
+    e.input(Input::Press(Button::Right));
+    e.input(Input::Press(Button::Fn1));
+    render(&mut e, "satb_solve_intervals");
+    e.solve.explain = false;
+    render(&mut e, "satb_solve_brief");
+    e.solve.explain = true;
+    go(&mut e, Row::VoiceVolume(3));
+    e.input(Input::Press(Button::Right));
+    render(&mut e, "satb_volume");
+    e.settings = None;
+    e.mode = ViewMode::Both;
+    e.two_staves = true;
+    render(&mut e, "satb_solve_both");
 }

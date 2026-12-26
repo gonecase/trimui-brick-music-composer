@@ -1,4 +1,4 @@
-//! Chords screen (Settings > Chords): find a progression by mode, level and tag, insert it
+//! Chords screen (menu > Chords): find a progression by mode, level and tag, insert it
 //! (or a random one) at the cursor's bar, and set the chord symbol at the cursor.
 
 use crate::chords::{

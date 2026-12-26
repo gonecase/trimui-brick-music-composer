@@ -1,0 +1,7 @@
+{
+"label":"Sight Trainer",
+"icon":"icon.png",
+"iconsel":"icon.png",
+"launch":"launch.sh",
+"description":"Sight reading for guitar"
+}

@@ -8,10 +8,11 @@ fn data_dir() -> PathBuf {
 
 fn main() {
     brick_sdl::init_logging();
-    log::info!("satb {}", env!("CARGO_PKG_VERSION"));
+    log::info!("satb {}", satb::settings::version());
 
     let synth = brick_audio::shared();
-    let mut editor = Editor::new(Score::demo())
+    brick_sdl::load_guitar(synth.clone());
+    let mut editor = Editor::new(Score::empty())
         .with_synth(synth.clone())
         .with_library(data_dir().join("satb"))
         .with_desktop_keys(!brick_sdl::on_device());
