@@ -5,13 +5,16 @@
 //! an 8 below), as usual for guitar.
 
 use crate::app::{key_at, place_name, Mode, Trainer};
+use crate::coach;
 use crate::course::{self, STEPS, UNITS};
 use crate::menu::{Page, Row};
-use crate::music::{position_name, Note, Piece, Signs};
+use crate::music::{position_name, Meter, Note, Piece, Signs, Style};
 use crate::progress::{day, RATINGS};
 use brick_core::{music, ui, ui_bold, Align, Button, Canvas, Rgb, Theme, SCREEN_H, SCREEN_W};
 use satb::view::{draw_ui_with_music as text, width_ui_with_music as text_w};
 use std::time::Instant;
+
+mod marks;
 
 const W: f32 = SCREEN_W as f32;
 const H: f32 = SCREEN_H as f32;
@@ -20,36 +23,36 @@ const X1: f32 = W - 24.0;
 /// Seconds for the music to glide to the next line.
 const GLIDE: f32 = 0.3;
 
-const G_CLEF_8VB: char = '\u{E052}';
-const HEAD_WHOLE: char = '\u{E0A2}';
+pub(crate) const G_CLEF_8VB: char = '\u{E052}';
+pub(crate) const HEAD_WHOLE: char = '\u{E0A2}';
 const HEAD_HALF: char = '\u{E0A3}';
 const HEAD_BLACK: char = '\u{E0A4}';
 const DOT: char = '\u{E1E7}';
-const SIGNS: [char; 3] = ['\u{E260}', '\u{E261}', '\u{E262}'];
-const NEUTRAL_CLEF: char = '\u{E069}';
+pub(crate) const SIGNS: [char; 3] = ['\u{E260}', '\u{E261}', '\u{E262}'];
+pub(crate) const NEUTRAL_CLEF: char = '\u{E069}';
 const TUPLET_3: char = '\u{E883}';
 const HEAD_W: f32 = 1.18;
-const WHOLE_W: f32 = 1.688;
+pub(crate) const WHOLE_W: f32 = 1.688;
 const STEM_T: f32 = 0.12;
 const BEAM_T: f32 = 0.5;
 /// Written step of the bottom line (E4), and of the middle one.
-const BOTTOM: i32 = 2;
+pub(crate) const BOTTOM: i32 = 2;
 const MIDDLE: i32 = 6;
 
 /// Text sizes and the edges of the music area.
 #[derive(Clone, Copy)]
-struct Metrics {
-    px: f32,
-    line_h: f32,
-    header_h: f32,
-    status_y: f32,
-    learn_y: Option<f32>,
+pub(crate) struct Metrics {
+    pub(crate) px: f32,
+    pub(crate) line_h: f32,
+    pub(crate) header_h: f32,
+    pub(crate) status_y: f32,
+    pub(crate) learn_y: Option<f32>,
     /// Bottom of the music.
-    score_y: f32,
+    pub(crate) score_y: f32,
 }
 
 impl Metrics {
-    fn new(e: &Trainer) -> Self {
+    pub(crate) fn new(e: &Trainer) -> Self {
         let px = 28.0 * e.prefs.text_zoom as f32 / 100.0;
         let line_h = (px * 1.43).round();
         let status_y = H - 20.0 - line_h;
@@ -57,19 +60,21 @@ impl Metrics {
         Self { px, line_h, header_h: (px + 28.0).round(), status_y, learn_y, score_y: learn_y.unwrap_or(status_y) }
     }
 
-    fn dialog(&self) -> (f32, f32, f32, f32) {
+    pub(crate) fn dialog(&self) -> (f32, f32, f32, f32) {
         let bottom = self.learn_y.map_or(732.0, |y| y - 8.0);
         (40.0, 36.0, 944.0, bottom - 36.0)
     }
 }
 
 /// One line of music.
-struct Line {
+pub(crate) struct Line {
     first: usize,
     /// (tick, x) of every note, and the end.
     points: Vec<(u32, f32)>,
     /// Left edge of each bar (the barline), and the right end of the line.
     bars: Vec<f32>,
+    /// Where the sign for the start of a repeat stands, for each bar that has one.
+    starts: Vec<(usize, f32)>,
 }
 
 impl Line {
@@ -95,7 +100,7 @@ fn room(ticks: u32) -> f32 {
     }
 }
 
-const KEY_STEP: f32 = 1.05;
+pub(crate) const KEY_STEP: f32 = 1.05;
 
 /// Width of a key signature change (sharps or flats, or naturals when going to C).
 fn change_w(from: i8, to: i8) -> f32 {
@@ -103,36 +108,66 @@ fn change_w(from: i8, to: i8) -> f32 {
 }
 
 /// Space from the left edge to the first barline-free note, in staff spaces.
-fn prefix_w(key: i8, time: bool) -> f32 {
-    3.4 + key.unsigned_abs() as f32 * KEY_STEP + if time { 3.4 } else { 0.9 }
+fn prefix_w(key: i8, time: Option<Meter>) -> f32 {
+    3.4 + key.unsigned_abs() as f32 * KEY_STEP + time.map_or(0.9, |m| 1.6 + time_w(m))
+}
+
+/// Width of a time signature; two digits need more.
+fn time_w(m: Meter) -> f32 {
+    if m.beats >= 10 { 3.4 } else { 1.8 }
 }
 
 /// Split the piece into lines of at most `most` bars that fit the screen.
 #[allow(clippy::needless_range_loop)]
-fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
+pub(crate) fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
     let (signs, low_signs) = p.accidentals();
-    // a sign of the bass needs room before the melody note above it
-    let signed = |i: usize| {
-        let low = p.bass.iter().zip(&low_signs).any(|(n, s)| n.start == p.notes[i].start && s.iter().any(Option::is_some));
-        low || signs[i].iter().any(Option::is_some)
+    // room for the accidentals at a tick: those of the bass stand under the melody's, or
+    // next to them
+    let sign_room = |tick: u32| {
+        let find = |v: &[Note], s: &Signs| v.binary_search_by_key(&tick, |n| n.start).ok().filter(|&i| s[i].iter().any(Option::is_some));
+        match (find(&p.notes, &signs), find(&p.bass, &low_signs)) {
+            (Some(i), Some(j)) if signs_meet(&p.notes[i], &p.bass[j]) => 2.2,
+            (None, None) => 0.0,
+            _ => 1.15,
+        }
     };
-    let widths: Vec<Vec<f32>> = (0..p.bars.len())
+    // tick, room for signs, and all the room up to the next note of any voice
+    let columns: Vec<Vec<(u32, f32, f32)>> = (0..p.bars.len())
         .map(|b| {
-            let first = p.notes.partition_point(|n| n.start < p.bars[b].start);
-            let sign_room = |i: usize| if signed(first + i) { 1.15 } else { 0.0 };
-            let hidden = |i: usize| p.pickup && first + i == 0;
-            p.in_bar(b).iter().enumerate().map(|(i, n)| if hidden(i) { 0.2 } else { room(n.ticks) + sign_room(i) }).collect()
+            let mut at: Vec<u32> = p.in_bar(b).iter().chain(p.bass_in_bar(b)).map(|n| n.start).collect();
+            at.sort_unstable();
+            at.dedup();
+            let end = p.bars[b].start + p.meter.ticks();
+            let next = |i: usize| at.get(i + 1).copied().unwrap_or(end);
+            let hidden = |t: u32| p.pickup && t == 0;
+            // a flag needs room that a beam does not
+            let notes = p.in_bar(b);
+            let beat = |n: &Note| (n.start - p.bars[b].start) / p.meter.pulse();
+            let flagged = |i: usize| flags(notes[i].ticks) > 0 && !notes[i].pitches.is_empty();
+            let joined = |i: usize, j: usize| j < notes.len() && flagged(i) && flagged(j) && beat(&notes[i]) == beat(&notes[j]);
+            let alone = |t: u32| {
+                let i = notes.binary_search_by_key(&t, |n| n.start).ok();
+                i.is_some_and(|i| flagged(i) && !joined(i, i + 1) && !joined(i, i.wrapping_sub(1)))
+            };
+            (0..at.len()).map(|i| if hidden(at[i]) { (at[i], 0.0, 0.2) } else {
+                let (sign, flag) = (sign_room(at[i]), if alone(at[i]) { 0.5 } else { 0.0 });
+                (at[i], sign, room(next(i) - at[i]) + sign + flag)
+            }).collect()
         })
         .collect();
     const LEAD: f32 = 1.5; // barline to first note
     let changed = |b: usize| b > 0 && p.bars[b].key != p.bars[b - 1].key;
-    let bar_w = |b: usize| widths[b].iter().sum::<f32>() + LEAD;
+    // repeat signs; the start of the piece needs none
+    let opens = |b: usize| b > 0 && p.marks.sections.iter().any(|s| s.start == b);
+    let closes = |b: usize| p.marks.sections.iter().any(|s| s.end == b + 1);
+    let sign_w = |b: usize| if opens(b) { 1.5 } else { 0.0 } + if closes(b) { 1.1 } else { 0.0 };
+    let bar_w = |b: usize| columns[b].iter().map(|c| c.2).sum::<f32>() + LEAD;
     let mut lines = Vec::new();
     let mut b = 0;
     while b < p.bars.len() {
-        let prefix = prefix_w(p.bars[b].key, b == 0);
+        let prefix = prefix_w(p.bars[b].key, (b == 0).then_some(p.meter));
         let avail = (X1 - X0) / sp - prefix;
-        let fixed = |n: usize| (b + 1..b + n).filter(|&i| changed(i)).map(|i| change_w(p.bars[i - 1].key, p.bars[i].key)).sum::<f32>();
+        let fixed = |n: usize| (b + 1..b + n).filter(|&i| changed(i)).map(|i| change_w(p.bars[i - 1].key, p.bars[i].key)).sum::<f32>() + (b..b + n).map(sign_w).sum::<f32>();
         // busy bars may be squeezed a little before one moves to the next line
         let fits = |n: usize| (b..b + n).map(bar_w).sum::<f32>() * 0.86 + fixed(n) <= avail;
         let left = p.bars.len() - b;
@@ -144,21 +179,26 @@ fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
         // a short last line is not stretched over the whole screen
         let scale = ((avail - fixed(n)) / want).min(2.6);
         let mut x = X0 + prefix * sp;
-        let mut line = Line { first: b, points: Vec::new(), bars: Vec::new() };
+        let mut line = Line { first: b, points: Vec::new(), bars: Vec::new(), starts: Vec::new() };
         for i in b..b + n {
             line.bars.push(if i == b { X0 } else { x });
             if i > b && changed(i) {
                 x += change_w(p.bars[i - 1].key, p.bars[i].key) * sp;
             }
+            if opens(i) {
+                line.starts.push((i, x));
+                x += 1.5 * sp;
+            }
             x += if i == b { 0.6 * sp } else { LEAD * scale.min(1.4) * sp };
             let used = if i == b { 0.6 } else { LEAD * scale.min(1.4) };
-            let sum: f32 = widths[i].iter().sum();
+            let sum: f32 = columns[i].iter().map(|c| c.2).sum();
             let k = (bar_w(i) * scale - used) / sum;
-            let first = p.notes.partition_point(|n| n.start < p.bars[i].start);
-            for (j, n) in p.in_bar(i).iter().enumerate() {
-                let sign = if signed(first + j) { 1.15 * sp } else { 0.0 };
-                line.points.push((n.start, x + sign));
-                x += widths[i][j] * k * sp;
+            for &(tick, sign, width) in &columns[i] {
+                line.points.push((tick, x + sign * sp));
+                x += width * k * sp;
+            }
+            if closes(i) {
+                x += 1.1 * sp;
             }
         }
         line.points.push((p.bars[b].start + n as u32 * p.meter.ticks(), x));
@@ -169,10 +209,24 @@ fn layout(p: &Piece, sp: f32, most: usize) -> Vec<Line> {
     lines
 }
 
+/// Are the accidentals of two voices so near that they have to stand side by side?
+fn signs_meet(high: &Note, low: &Note) -> bool {
+    matches!((high.pitches.last(), low.pitches.first()), (Some(a), Some(b)) if a.step - b.step < 6)
+}
+
+/// What is needed to draw notation; knows nothing of the trainer.
 struct Frame<'a> {
-    e: &'a Trainer,
+    p: &'a Piece,
     t: &'static Theme,
-    m: Metrics,
+    /// Size and line height of text.
+    px: f32,
+    line_h: f32,
+    /// Bars whose notes are not shown, and bars marked as missed.
+    hidden: Vec<bool>,
+    missed: &'a [bool],
+    /// Something plays, and a line moves with it.
+    running: bool,
+    playhead: bool,
     sp: f32,
     /// Bottom staff line, below the top of a line's block.
     staff: f32,
@@ -180,43 +234,144 @@ struct Frame<'a> {
     tab: Option<(f32, f32)>,
     /// Printed accidentals of melody and bass.
     signs: (Signs, Signs),
+    /// Beats per minute, for the word at the start.
+    tempo: Option<u32>,
 }
 
-fn written(step: i32) -> i32 {
+/// The usual word for a tempo.
+pub fn tempo_word(beats: u32) -> &'static str {
+    match beats {
+        0..=49 => "Largo",
+        50..=65 => "Adagio",
+        66..=84 => "Andante",
+        85..=104 => "Moderato",
+        105..=119 => "Allegretto",
+        120..=159 => "Allegro",
+        _ => "Presto",
+    }
+}
+
+pub(crate) fn written(step: i32) -> i32 {
     step + 7
+}
+
+/// How to show a piece.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Lines on screen, and most bars on a line.
+    pub lines: usize,
+    pub line_bars: usize,
+    pub tab: bool,
+    /// Percent.
+    pub zoom: u32,
+}
+
+/// Staff space, staff bottom and tab, see `Frame`.
+type Sizes = (f32, f32, Option<(f32, f32)>);
+
+/// The sizes found for a piece, to use them again for the next picture.
+pub(crate) struct Fitted {
+    piece: Piece,
+    look: Look,
+    block: f32,
+    line_h: f32,
+    sizes: Sizes,
+}
+
+/// Sizes for lines that are `block` high.
+pub(crate) fn size(p: &Piece, look: Look, block: f32, line_h: f32) -> Sizes {
+    let shown = look.lines;
+    let zoom = look.zoom as f32 / 100.0;
+    // as large as the highest and lowest note allow
+    let steps = || p.all().flat_map(|n| &n.pitches).map(|p| written(p.step));
+    // with a bass, the stems of the melody always go up and need room above it
+    let up = (steps().max().unwrap_or(10) - 10).max(3) as f32 / 2.0 + if p.bass.is_empty() { 1.0 } else { 3.2 };
+    let down = (BOTTOM - steps().min().unwrap_or(BOTTOM)).max(3) as f32 / 2.0 + if p.bass.is_empty() { 1.2 } else { 3.0 };
+    // marks need more, depending on where they are
+    let signs = p.accidentals();
+    let marked = !p.marks.dynamics.is_empty() || !p.marks.touches.is_empty() || !p.marks.slurs.is_empty() || p.marks.sections.iter().any(|s| s.endings);
+    let room = |sp: f32| {
+        if !marked {
+            return (up, down);
+        }
+        layout(p, sp, look.line_bars).iter().fold((up, down), |(up, down), line| {
+            let k = marks::place(p, sp, line, &signs, 0.0);
+            (up.max(-k.top / sp - 4.0 + 0.2), down.max(k.low / sp + 0.2))
+        })
+    };
+    let label = line_h * 0.9;
+    let mut sp = if shown == 1 { 28.0 } else { 21.0 } * zoom;
+    let gap = 23.0f32;
+    let tab_h = if look.tab { gap * 6.4 } else { 0.0 };
+    let most = |(up, down): (f32, f32)| (block - label - tab_h) / (4.0 + up + down);
+    sp = sp.min(most((up, down)));
+    sp = sp.min(most(room(sp)));
+    // busy music gets smaller, so that three or four bars are in sight
+    let wanted = (4 / shown).min(look.line_bars).min(3);
+    let least = if shown == 1 { 19.0 } else { 15.0 } * zoom;
+    while sp > least && layout(p, sp, look.line_bars).iter().rev().skip(1).any(|l| l.bars.len() <= wanted) {
+        sp *= 0.95;
+    }
+    // other line breaks bring other neighbours
+    for _ in 0..3 {
+        let fits = most(room(sp));
+        if sp <= fits {
+            break;
+        }
+        sp = fits;
+    }
+    let (up, down) = room(sp);
+    let free = (block - label - tab_h - sp * (4.0 + up + down)).max(0.0);
+    let staff = label + free * 0.45 + sp * (4.0 + up);
+    (sp, staff, look.tab.then_some((staff + down * sp + free * 0.3 + gap * 0.6, gap)))
+}
+
+/// Draw the start of a piece between two heights, with nothing around it. For drills.
+pub fn draw_music(c: &mut Canvas, p: &Piece, t: &'static Theme, (top, bottom): (f32, f32), px: f32, look: Look) {
+    let look = Look { lines: look.lines.max(1), ..look };
+    let block = (bottom - top) / look.lines as f32;
+    let line_h = (px * 1.43).round();
+    let (sp, staff, tab) = size(p, look, block, line_h);
+    let hidden = vec![false; p.bars.len()];
+    let f = Frame { p, t, px, line_h, hidden, missed: &[], running: false, playhead: false, sp, staff, tab, signs: p.accidentals(), tempo: None };
+    let lines = layout(p, sp, look.line_bars);
+    for (i, line) in lines.iter().take(look.lines).enumerate() {
+        draw_line(&f, c, line, top + i as f32 * block, i + 1 == lines.len(), None);
+    }
 }
 
 pub fn draw(e: &mut Trainer, c: &mut Canvas) {
     let m = Metrics::new(e);
-    let shown = if e.tab { 1 } else { e.prefs.lines as usize };
-
-    // size: as large as the highest and lowest note allow
-    let steps = || e.piece.all().flat_map(|n| &n.pitches).map(|p| written(p.step));
-    // with a bass, the stems of the melody always go up and need room above it
-    let up = (steps().max().unwrap_or(10) - 10).max(3) as f32 / 2.0 + if e.piece.bass.is_empty() { 1.0 } else { 3.2 };
-    let down = (BOTTOM - steps().min().unwrap_or(BOTTOM)).max(3) as f32 / 2.0 + if e.piece.bass.is_empty() { 1.2 } else { 3.0 };
-    let block = (m.score_y - m.header_h - 6.0) / shown as f32;
-    let label = m.line_h * 0.9;
-    let mut sp = if shown == 1 { 28.0 } else { 21.0 } * e.prefs.notation_zoom as f32 / 100.0;
-    let gap = 23.0f32;
-    let tab_h = if e.tab { gap * 6.4 } else { 0.0 };
-    sp = sp.min((block - label - tab_h) / (4.0 + up + down));
-    // busy music gets smaller, so that three or four bars are in sight
-    let wanted = (4 / shown).min(e.prefs.line_bars as usize).min(3);
-    let least = if shown == 1 { 19.0 } else { 15.0 } * e.prefs.notation_zoom as f32 / 100.0;
-    while sp > least && layout(&e.piece, sp, e.prefs.line_bars as usize).iter().rev().skip(1).any(|l| l.bars.len() <= wanted) {
-        sp *= 0.95;
+    if let Some(d) = &e.drill {
+        d.draw(c, e.theme(), m.px, m.learn_y);
+        return draw_learn(e, c, &m);
     }
-    let free = (block - label - tab_h - sp * (4.0 + up + down)).max(0.0);
-    let staff = label + free * 0.45 + sp * (4.0 + up);
-    let tab = e.tab.then_some((staff + down * sp + free * 0.3 + gap * 0.6, gap));
+    let shown = if e.tab { 1 } else { e.prefs.lines as usize };
+    let look = Look { lines: shown, line_bars: e.prefs.line_bars as usize, tab: e.tab, zoom: e.prefs.notation_zoom };
+    let block = (m.score_y - m.header_h - 6.0) / shown as f32;
+    let known = e.sized.as_ref().filter(|s| (s.look, s.block, s.line_h) == (look, block, m.line_h) && s.piece == e.piece);
+    let (sp, staff, tab) = match known {
+        Some(s) => s.sizes,
+        None => {
+            let sizes = size(&e.piece, look, block, m.line_h);
+            e.sized = Some(Fitted { piece: e.piece.clone(), look, block, line_h: m.line_h, sizes });
+            sizes
+        }
+    };
 
     let lines = layout(&e.piece, sp, e.prefs.line_bars as usize);
     let here = e.here();
     let bar = e.piece.bar_at(here as u32);
     let now = lines.iter().rposition(|l| l.first <= bar).unwrap_or(0);
     // the line being read is on top, with the next one below it; the last two stay together
-    let target = now.min(lines.len().saturating_sub(shown)) as f32;
+    let mut target = now.min(lines.len().saturating_sub(shown)) as f32;
+    if let Some((back, close)) = e.next_jump().map(|(from, to, close)| (lines.iter().rposition(|l| l.first <= to).filter(|_| from < lines[now].first + lines[now].bars.len() - 1), close)) {
+        // before the music jumps back, the place where it goes on has to be in sight
+        match back {
+            Some(line) if line < now && (now - line < shown || close) => target = line as f32,
+            _ => {}
+        }
+    }
     let dt = e.last_draw.map_or(0.0, |t| t.elapsed().as_secs_f32()).min(0.1);
     e.last_draw = Some(Instant::now());
     if e.scroll == f32::MAX {
@@ -230,27 +385,45 @@ pub fn draw(e: &mut Trainer, c: &mut Canvas) {
         e.scrolling = true;
     }
 
-    let f = Frame { t: e.theme(), m, sp, staff, tab, signs: e.piece.accidentals(), e };
+    let e = &*e;
+    let f = Frame {
+        p: &e.piece,
+        t: e.theme(),
+        px: m.px,
+        line_h: m.line_h,
+        hidden: (0..e.piece.bars.len()).map(|b| e.hidden(b)).collect(),
+        missed: &e.missed,
+        running: e.run.is_some(),
+        playhead: e.prefs.playhead,
+        sp,
+        staff,
+        tab,
+        signs: e.piece.accidentals(),
+        tempo: Some(e.tempo),
+    };
     c.clear(f.t.bg);
-    let first = f.e.scroll.floor() as usize;
+    let first = e.scroll.floor() as usize;
     for (i, line) in lines.iter().enumerate().skip(first).take(shown + 1) {
-        let y = m.header_h + 6.0 + (i as f32 - f.e.scroll) * block;
+        let y = m.header_h + 6.0 + (i as f32 - e.scroll) * block;
         if y < m.score_y {
             draw_line(&f, c, line, y, lines.get(i + 1).is_none(), (i == now).then_some(here));
         }
     }
-    draw_header(&f, c, bar);
-    draw_status(&f, c, bar);
-    if f.e.menu.is_some() {
-        draw_menu(f.e, c, &m);
+    draw_header(e, c, &m, bar);
+    draw_status(e, c, &m, bar);
+    if e.menu.is_some() {
+        draw_menu(e, c, &m);
     }
-    if f.e.stats.is_some() {
-        draw_stats(f.e, c, &m);
+    if e.stats.is_some() {
+        draw_stats(e, c, &m);
     }
-    if f.e.rating.is_some() {
-        draw_rating(f.e, c, &m);
+    if e.today.row.is_some() {
+        crate::today::draw(e, c, &m);
     }
-    draw_learn(f.e, c, &m);
+    if e.rating.is_some() {
+        draw_rating(e, c, &m);
+    }
+    draw_learn(e, c, &m);
 }
 
 /// Key signature with its first sign at `x`; naturals if `cancel`.
@@ -265,10 +438,10 @@ fn draw_key(f: &Frame, c: &mut Canvas, key: i8, cancel: bool, x: f32, bottom: f3
     }
 }
 
-fn draw_number(c: &mut Canvas, sp: f32, x: f32, y: f32, n: u32, col: Rgb) {
+fn draw_number(c: &mut Canvas, sp: f32, x: f32, y: f32, width: f32, n: u32, col: Rgb) {
     let digits: Vec<char> = n.to_string().chars().filter_map(|d| char::from_u32(0xE080 + d.to_digit(10)?)).collect();
     let w: f32 = digits.iter().map(|&d| music().glyph_box(d, 4.0 * sp).2).sum();
-    let mut x = x + (1.8 * sp - w) / 2.0;
+    let mut x = x + (width * sp - w) / 2.0;
     for d in digits {
         c.glyph(music(), 4.0 * sp, x, y, col, d);
         x += music().glyph_box(d, 4.0 * sp).2 + 1.0;
@@ -276,7 +449,7 @@ fn draw_number(c: &mut Canvas, sp: f32, x: f32, y: f32, n: u32, col: Rgb) {
 }
 
 fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here: Option<f64>) {
-    let (t, sp, p) = (f.t, f.sp, &f.e.piece);
+    let (t, sp, p) = (f.t, f.sp, f.p);
     let bottom = top + f.staff;
     let staff_top = bottom - 4.0 * sp;
     let right = *line.bars.last().unwrap();
@@ -289,7 +462,7 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
     if let Some(tick) = here {
         let i = p.bar_at(tick as u32) - line.first;
         let x = if i == 0 { line.points[0].1 - 0.95 * sp } else { line.bars[i] };
-        let col = t.bg.mix(t.voices[2], if f.e.run.is_some() { 0.13 } else { 0.2 });
+        let col = t.bg.mix(t.voices[2], if f.running { 0.13 } else { 0.2 });
         c.rect(x, staff_top - 2.2 * sp, line.bars[i + 1] - x, low - staff_top + 2.2 * sp, col);
     }
 
@@ -309,8 +482,8 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
     draw_key(f, c, first.key, false, X0 + 3.4 * sp, bottom);
     if line.first == 0 {
         let x = X0 + (4.1 + first.key.unsigned_abs() as f32 * KEY_STEP) * sp;
-        draw_number(c, sp, x, bottom - 3.0 * sp, p.meter.beats, t.ink);
-        draw_number(c, sp, x, bottom - sp, p.meter.unit, t.ink);
+        draw_number(c, sp, x, bottom - 3.0 * sp, time_w(p.meter), p.meter.beats, t.ink);
+        draw_number(c, sp, x, bottom - sp, time_w(p.meter), p.meter.unit, t.ink);
     }
     if let Some((ty, gap)) = f.tab {
         for s in 0..6 {
@@ -319,8 +492,8 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
         }
     }
 
-    let small = f.m.px * 0.85;
-    let label_y = top + f.m.line_h * 0.05;
+    let small = f.px * 0.85;
+    let label_y = top + f.line_h * 0.05;
     let mut label_end = X0 + c.draw_text(ui(), small, X0, label_y, t.dim, &p.number(line.first).to_string());
     for i in 0..count {
         let b = line.first + i;
@@ -333,9 +506,13 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
                 c.rect(x - w / 2.0, top + ty, w, 5.0 * gap, t.ink);
             }
         };
-        bar(c, x, 2.0);
+        if i == 0 || !p.marks.sections.iter().any(|s| s.end == b || (s.start == b && new_key.is_none())) {
+            bar(c, x, 2.0);
+        }
         if let (Some(q), true) = (new_key, i > 0) {
-            bar(c, x - 6.0, 2.0);
+            if !p.marks.sections.iter().any(|s| s.end == b) {
+                bar(c, x - 6.0, 2.0);
+            }
             let to = p.bars[b].key;
             if q.key != to {
                 draw_key(f, c, if to == 0 { q.key } else { to }, to == 0, x + 0.6 * sp, bottom);
@@ -343,8 +520,22 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
         }
         // position and new key, above the bar where they begin
         let mut words: Vec<(String, Rgb)> = Vec::new();
-        if !p.rhythm && prev.is_none_or(|q| q.position != p.bars[b].position) {
-            words.push((place_name(p.bars[b].position), t.accent));
+        if b == 0 && p.marks.words {
+            let tempo = f.tempo.map(tempo_word);
+            let all: Vec<&str> = tempo.into_iter().chain(p.marks.character).collect();
+            words.extend((!all.is_empty()).then(|| (all.join(" "), t.ink)));
+        }
+        if p.marks.rit == Some(p.bars[b].start) {
+            words.push(("rit.".into(), t.ink));
+        }
+        // you can also come here from the end of the repeat; a pickup has named the position already
+        let named = b == 1 && p.pickup && p.bars[0].position == p.bars[1].position;
+        let from = p.marks.sections.iter().find(|s| s.start == b && !named).map(|s| p.bars[s.end - 1]);
+        if !p.rhythm && (b == 0 || prev.into_iter().chain(from).any(|q| q.position != p.bars[b].position)) {
+            // where words crowd each other, the number is enough
+            let next_moves = b + 1 < p.bars.len() && p.bars[b + 1].position != p.bars[b].position;
+            let crowded = if i == 0 { !words.is_empty() && next_moves } else { label_end + small * 0.7 > x };
+            words.push((if crowded { position_name(p.bars[b].position).into() } else { place_name(p.bars[b].position) }, t.accent));
         }
         if new_key.is_some() {
             words.push((key_at(p, b), t.voices[2]));
@@ -353,7 +544,20 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
             let at = (if i == 0 { line.points[0].1 } else { x }).max(label_end + small * 0.7);
             label_end = at + text(c, at, label_y, small, col, &w);
         }
-        if f.e.hidden(b) {
+        let word = if p.marks.fine == Some(b) { "Fine" } else if p.marks.fine.is_some() && b + 1 == p.bars.len() { "D.C. al Fine" } else { "" };
+        if !word.is_empty() {
+            let at = (line.bars[i + 1] - ui_bold().measure(small, word)).max(label_end + small * 0.7);
+            label_end = at + c.draw_text(ui_bold(), small, at, label_y, t.ink, word);
+        }
+        if f.missed.get(b) == Some(&true) {
+            // a missed bar: a red bracket above the staff
+            let (x0, x1) = (if i == 0 { line.points[0].1 - 0.95 * sp } else { x } + 0.3 * sp, line.bars[i + 1] - 0.3 * sp);
+            let (y, w) = (staff_top - 2.2 * sp, (0.22 * sp).max(4.0));
+            c.rect(x0, y, x1 - x0, w, t.voices[0]);
+            c.rect(x0, y, w, 0.9 * sp, t.voices[0]);
+            c.rect(x1 - w, y, w, 0.9 * sp, t.voices[0]);
+        }
+        if f.hidden[b] {
             continue;
         }
         draw_bar(f, c, line, b, bottom, false);
@@ -364,20 +568,32 @@ fn draw_line(f: &Frame, c: &mut Canvas, line: &Line, top: f32, last: bool, here:
             draw_tab(f, c, line, b, top + ty, gap, here.is_some_and(|h| p.bar_at(h as u32) == b));
         }
     }
+    marks::draw(f, c, line, &marks::place(p, sp, line, &f.signs, bottom));
+    for &(_, x) in &line.starts {
+        draw_repeat(f, c, x + 0.25 * sp, bottom, top, 1.0);
+    }
+    for s in &p.marks.sections {
+        if let Some(i) = s.end.checked_sub(line.first).filter(|i| (1..=count).contains(i)) {
+            let shift = if i == count { 0.25 * sp } else { 0.0 };
+            draw_repeat(f, c, line.bars[i] - shift, bottom, top, -1.0);
+        }
+    }
     let end = |c: &mut Canvas, x: f32, w: f32| {
         c.rect(x, bar_y, w, bar_h, t.ink);
         if let Some((ty, gap)) = f.tab {
             c.rect(x, top + ty, w, 5.0 * gap, t.ink);
         }
     };
-    if last {
+    if p.marks.sections.iter().any(|s| s.end == line.first + count) {
+        // the repeat sign is there
+    } else if last {
         end(c, right - 5.0, 5.0);
         end(c, right - 11.0, 2.0);
     } else {
         end(c, right - 2.0, 2.0);
     }
 
-    if let (Some(tick), Some(_), true) = (here, f.e.run, f.e.prefs.playhead) {
+    if let (Some(tick), true, true) = (here, f.running, f.playhead) {
         c.rect(line.x(tick) - 1.5, staff_top - 2.2 * sp, 3.0, low - staff_top + 2.2 * sp, t.accent);
     }
 }
@@ -392,51 +608,34 @@ fn flags(ticks: u32) -> usize {
 
 /// Notes, rests, beams and ties of one bar, for the melody or the bass.
 fn draw_bar(f: &Frame, c: &mut Canvas, line: &Line, b: usize, bottom: f32, bass: bool) {
-    let p = &f.e.piece;
+    let p = f.p;
     let (sp, t) = (f.sp, f.t);
     let (voice, notes, signs) = if bass { (&p.bass, p.bass_in_bar(b), &f.signs.1) } else { (&p.notes, p.in_bar(b), &f.signs.0) };
     let offset = voice.partition_point(|n| n.start < p.bars[b].start);
-    // two voices: stems of the melody go up, of the bass down
-    let stems = if p.rhythm || !p.bass.is_empty() { Some(!bass) } else { None };
-    let rest_shift = match stems {
-        Some(true) if !p.rhythm => -2.0 * sp,
-        Some(false) => 3.0 * sp,
-        _ => 0.0,
-    };
     let x = |i: usize| line.x(notes[i].start as f64);
     let y = |step: i32| bottom - (written(step) - BOTTOM) as f32 * sp / 2.0;
-    let beat = |n: &Note| (n.start - p.bars[b].start) / p.meter.pulse();
-
-    let mut i = 0;
-    while i < notes.len() {
-        let n = &notes[i];
-        if n.pitches.is_empty() {
-            if !(p.pickup && b == 0 && i == 0) {
-                draw_rest(c, sp, n.ticks, x(i), bottom + rest_shift, t.ink);
-            }
-            i += 1;
-            continue;
-        }
-        // short notes of the same beat are joined by a beam
-        let mut j = i + 1;
-        while flags(n.ticks) > 0 && j < notes.len() && flags(notes[j].ticks) > 0 && !notes[j].pitches.is_empty() && beat(&notes[j]) == beat(n) {
-            j += 1;
-        }
-        let group = &notes[i..j];
-        let mean = |n: &Note| (written(n.pitches[0].step) + written(n.pitches.last().unwrap().step)) as f32 / 2.0;
-        let far = group.iter().map(|n| mean(n) - MIDDLE as f32).fold(0.0f32, |a, d| if d.abs() > a.abs() { d } else { a });
-        let stem_up = stems.unwrap_or(far < 0.0);
+    for (i, n) in notes.iter().enumerate().filter(|(i, n)| n.pitches.is_empty() && !(p.pickup && b == 0 && *i == 0)) {
+        let ticks = if n.ticks == p.meter.ticks() { 48 } else { n.ticks };
+        draw_rest(c, sp, ticks, x(i), marks::rest_y(p, sp, bottom, n, bass) + 2.0 * sp, t.ink);
+    }
+    for g in marks::groups(p, sp, line, b, bottom, bass) {
+        let (i, j) = (g.from, g.to);
+        let (n, group) = (&notes[i], &notes[i..j]);
+        let stem_up = g.up;
+        let above = marks::tie_above(p, &g, bass);
         let half = HEAD_W * sp / 2.0;
         let stem_x = |k: usize| x(i + k) + if stem_up { half - STEM_T * sp / 2.0 } else { STEM_T * sp / 2.0 - half };
-        // where stems start and which note is nearest to the beam
-        let near = |n: &Note| y(if stem_up { n.pitches[0].step } else { n.pitches.last().unwrap().step });
+        // where stems start
         let base = |n: &Note| y(if stem_up { n.pitches.last().unwrap().step } else { n.pitches[0].step });
         let dir = if stem_up { -1.0 } else { 1.0 };
 
         for (k, n) in group.iter().enumerate() {
-            draw_heads(f, c, n, &signs[offset + i + k], x(i + k), &y, stem_up);
+            // the sign of the bass stands left of the one of the melody
+            let upper = if bass { p.notes.binary_search_by_key(&n.start, |n| n.start).ok() } else { None };
+            let beside = upper.is_some_and(|m| f.signs.0[m].iter().any(Option::is_some) && signs_meet(&p.notes[m], n));
+            draw_heads(f, c, n, &signs[offset + i + k], (x(i + k), if beside { 1.05 * sp } else { 0.0 }), &y, stem_up);
             if n.tied {
-                draw_tie(f, c, line, voice[offset + i + k - 1].start, n, &y, !stem_up);
+                draw_tie(f, c, line, voice[offset + i + k - 1].start, n, &y, above);
             }
         }
         // a note held into the next line: half a tie to the edge
@@ -445,18 +644,13 @@ fn draw_bar(f: &Frame, c: &mut Canvas, line: &Line, b: usize, bottom: f32, bass:
             let edge = *line.bars.last().unwrap();
             for q in &notes[j - 1].pitches {
                 let from = x(j - 1) + half;
-                arc(c, sp, from, edge.max(from + 1.1 * sp), y(q.step), !stem_up, t.ink);
+                arc(c, sp, from, edge.max(from + 1.1 * sp), y(q.step), above, t.ink);
             }
         }
 
         if group.len() == 1 {
             if n.ticks < 48 {
-                // stems of notes on ledger lines reach the middle line
-                let mid = bottom - 2.0 * sp;
-                let mut tip = near(n) + dir * 3.4 * sp;
-                if stems.is_none() && (mid - tip) * dir > 0.0 {
-                    tip = mid;
-                }
+                let tip = g.y0;
                 c.line(stem_x(0), base(n) + dir * 0.17 * sp, stem_x(0), tip, (STEM_T * sp).max(2.0), t.ink);
                 let flag = match (flags(n.ticks), stem_up) {
                     (1, true) => Some('\u{E240}'),
@@ -470,10 +664,8 @@ fn draw_bar(f: &Frame, c: &mut Canvas, line: &Line, b: usize, bottom: f32, bass:
                 }
             }
         } else {
-            let middle = if stems.is_none() { bottom - 2.0 * sp } else { f32::MIN * dir };
-            draw_beam(c, sp, group, &stem_x, &near, &base, dir, middle, t.ink);
+            draw_beam(c, sp, group, &stem_x, &base, dir, (g.y0, g.slope), t.ink);
         }
-        i = j;
     }
 }
 
@@ -483,27 +675,13 @@ fn draw_beam(
     sp: f32,
     group: &[Note],
     stem_x: &dyn Fn(usize) -> f32,
-    near: &dyn Fn(&Note) -> f32,
     base: &dyn Fn(&Note) -> f32,
     dir: f32,
-    middle: f32,
+    (y0, slope): (f32, f32),
     col: Rgb,
 ) {
     let last = group.len() - 1;
     let (x0, x1) = (stem_x(0), stem_x(last));
-    let rise = (near(&group[last]) - near(&group[0])).clamp(-sp, sp) * 0.8;
-    let slope = rise / (x1 - x0).max(1.0);
-    let most = group.iter().map(|n| flags(n.ticks)).max().unwrap_or(1);
-    let least = 2.7 * sp + (most - 1) as f32 * 0.75 * sp;
-    // far enough from every note, and not outside of the staff's middle line
-    let mut y0 = f32::MIN;
-    for (k, n) in group.iter().enumerate() {
-        y0 = y0.max((near(n) + dir * least - slope * (stem_x(k) - x0)) * dir);
-    }
-    if middle.abs() < 1e6 {
-        y0 = y0.max(middle * dir + (slope * (x1 - x0)).abs() / 2.0);
-    }
-    y0 *= dir;
     let at = |x: f32| y0 + slope * (x - x0);
     let thick = BEAM_T * sp;
     let stem = (STEM_T * sp).max(2.0);
@@ -537,7 +715,7 @@ fn draw_beam(
     }
 }
 
-fn draw_heads(f: &Frame, c: &mut Canvas, n: &Note, signs: &[Option<i8>], x: f32, y: &dyn Fn(i32) -> f32, stem_up: bool) {
+fn draw_heads(f: &Frame, c: &mut Canvas, n: &Note, signs: &[Option<i8>], (x, beside): (f32, f32), y: &dyn Fn(i32) -> f32, stem_up: bool) {
     let (sp, col) = (f.sp, f.t.ink);
     let (head, w) = match n.ticks {
         48 => (HEAD_WHOLE, WHOLE_W * sp),
@@ -568,7 +746,7 @@ fn draw_heads(f: &Frame, c: &mut Canvas, n: &Note, signs: &[Option<i8>], x: f32,
             let g = SIGNS[(a + 1) as usize];
             let gw = music().glyph_box(g, 4.0 * sp).2;
             // signs that are close together stand side by side
-            sign_x = if y(p.step) - sign_y < 2.8 * sp { sign_x - gw - 0.15 * sp } else { left - gw - 0.25 * sp };
+            sign_x = if y(p.step) - sign_y < 2.8 * sp { sign_x - gw - 0.15 * sp } else { left - gw - 0.25 * sp - beside };
             sign_y = y(p.step);
             c.glyph(music(), 4.0 * sp, sign_x, sign_y, col, g);
         }
@@ -604,14 +782,34 @@ fn draw_rest(c: &mut Canvas, sp: f32, ticks: u32, x: f32, bottom: f32, col: Rgb)
     };
     let (bx, _, bw, _) = music().glyph_box(g, 4.0 * sp);
     c.glyph(music(), 4.0 * sp, x - bw / 2.0 - bx, y, col, g);
+    if matches!(ticks, 9 | 18 | 36) {
+        c.glyph(music(), 4.0 * sp, x + bw / 2.0 + 0.3 * sp, mid - 0.5 * sp, col, DOT);
+    }
+}
+
+/// A repeat sign on a barline at `x`; `dir` is 1 where the repeat starts and -1 where it ends.
+fn draw_repeat(f: &Frame, c: &mut Canvas, x: f32, bottom: f32, top: f32, dir: f32) {
+    let (sp, col) = (f.sp, f.t.ink);
+    let mut on = |y: f32, h: f32, step: f32| {
+        c.rect(x - 0.25 * sp, y, 0.5 * sp, h, col);
+        let thin = (0.16 * sp).max(2.0);
+        c.rect(x + dir * 0.62 * sp - thin / 2.0, y, thin, h, col);
+        for d in [-1.0, 1.0] {
+            c.circle(x + dir * 1.12 * sp, y + h / 2.0 + d * step / 2.0, 0.22 * sp, col);
+        }
+    };
+    on(bottom - 4.0 * sp, 4.0 * sp, sp);
+    if let Some((ty, gap)) = f.tab {
+        on(top + ty, 5.0 * gap, 2.0 * gap);
+    }
 }
 
 fn draw_tab(f: &Frame, c: &mut Canvas, line: &Line, b: usize, top: f32, gap: f32, current: bool) {
     let t = f.t;
     let px = gap * 1.05;
-    let run = if f.e.run.is_some() { 0.13 } else { 0.2 };
+    let run = if f.running { 0.13 } else { 0.2 };
     let behind = if current { t.bg.mix(t.voices[2], run) } else { t.bg };
-    let p = &f.e.piece;
+    let p = f.p;
     for n in p.in_bar(b).iter().chain(p.bass_in_bar(b)).filter(|n| !n.tied) {
         for p in &n.pitches {
             let s = p.fret.to_string();
@@ -640,15 +838,16 @@ fn items(c: &mut Canvas, m: &Metrics, y: f32, sep: Rgb, list: &[(String, Rgb, bo
     }
 }
 
-fn draw_header(f: &Frame, c: &mut Canvas, bar: usize) {
-    let (e, t, m) = (f.e, f.t, &f.m);
+pub(crate) fn draw_header(e: &Trainer, c: &mut Canvas, m: &Metrics, bar: usize) {
+    let t = e.theme();
     c.rect(0.0, 0.0, W, m.header_h, t.panel);
     let dotted = if e.piece.meter.compound() { "." } else { "" };
     let mut place = place_name(e.piece.bars[bar].position);
-    if e.lesson.is_none() && e.prefs.request.position.is_some() {
+    if e.lesson.is_none() && e.task.is_none() && e.cold.is_none() && e.prefs.request.position.is_some() {
         place += " (locked)";
     }
     let mut list = match e.lesson {
+        _ if crate::today::title(e).is_some() => vec![(crate::today::title(e).unwrap_or_default(), t.ink, true)],
         Some(at) => vec![(format!("{} {}", UNITS[at.unit].id, at.step().name()), t.ink, true)],
         None => vec![(format!("Level {}", e.level as u32), t.ink, true)],
     };
@@ -658,11 +857,14 @@ fn draw_header(f: &Frame, c: &mut Canvas, bar: usize) {
     list.push((e.piece.meter.name(), t.dim, false));
     list.push((format!("\u{2669}{dotted} = {}", e.tempo), t.dim, false));
     list.push((if e.piece.rhythm { "one open string".into() } else { place }, t.dim, false));
+    if e.piece.marks.style != Style::Plain {
+        list.push((e.piece.marks.style.name().into(), t.dim, false));
+    }
     items(c, m, ((m.header_h - m.px * 1.2) / 2.0).round(), t.line, &list);
 }
 
-fn draw_status(f: &Frame, c: &mut Canvas, bar: usize) {
-    let (e, t, m) = (f.e, f.t, &f.m);
+fn draw_status(e: &Trainer, c: &mut Canvas, m: &Metrics, bar: usize) {
+    let t = e.theme();
     c.rect(0.0, m.status_y, W, H - m.status_y, t.panel);
     let y = m.status_y + 10.0;
     let hint = |s: &str| (s.to_string(), t.dim, false);
@@ -671,6 +873,17 @@ fn draw_status(f: &Frame, c: &mut Canvas, bar: usize) {
         n => format!("Bar {n} of {}", e.piece.number(e.piece.bars.len() - 1)),
     }, t.ink, true);
     let list = match (&e.run, e.count_in()) {
+        (None, _) if e.marking && e.message.is_empty() => {
+            let missed = e.missed.iter().filter(|&&x| x).count();
+            let mut l = vec![("Which bars went wrong?".to_string(), t.accent, true)];
+            l.push(hint(if e.missed[bar] { "A unmark" } else { "A mark" }));
+            l.push(hint("X hear it"));
+            l.push(match missed {
+                0 => hint("Start: none"),
+                n => (format!("Start: done, {n}"), t.ink, false),
+            });
+            l
+        }
         _ if e.scanning().is_some() => {
             // what to look for in the seconds before you play
             let p = &e.piece;
@@ -681,21 +894,40 @@ fn draw_status(f: &Frame, c: &mut Canvas, bar: usize) {
             } else if p.bars.iter().any(|b| b.position != p.bars[0].position) {
                 l.push(hint("position shifts"));
             }
+            if p.played() > p.total() {
+                l.push(hint("has repeats"));
+            }
             l.push(hint("Start begins"));
-            l.push(hint("X new music"));
+            if e.cold.is_none() {
+                l.push(hint("X new music"));
+            }
             l
         }
         (_, Some(n)) => vec![("Get ready".to_string(), t.ink, true), (n.to_string(), t.accent, true)],
-        (Some(r), _) => vec![
-            (if r.mode == Mode::Read { "Read" } else { "Listen" }.to_string(), t.accent, true),
-            place,
-            hint("Start stops"),
-            hint("X new music"),
-        ],
+        (Some(r), _) => {
+            let mut l = vec![(if r.mode == Mode::Read { "Read" } else { "Listen" }.to_string(), t.accent, true), place];
+            if e.repeating() {
+                l.push(("2nd time".to_string(), t.accent, false));
+            }
+            l.push(hint(if e.marking { "any button stops" } else { "Start stops" }));
+            if e.cold.is_none() && !e.marking {
+                l.push(hint("X new music"));
+            }
+            l
+        }
         _ if !e.message.is_empty() => vec![(e.message.clone(), t.accent, false)],
         _ => {
-            let mut l = vec![place, hint("Start read"), hint("A listen"), hint("X new music"), hint("Y tab")];
-            l.push(hint(if e.tries > 0 { "Select rate" } else { "FN1 menu" }));
+            let mut l = vec![place];
+            if e.cold.is_some() {
+                l.extend([hint("one try, no listening"), hint("Start begin"), hint("B leave")]);
+                return items(c, m, y, t.line, &l);
+            }
+            if let Some(tag) = e.aimed {
+                l.push((coach::more(tag), t.voices[3], false));
+            }
+            l.extend([hint("Start read"), hint("A listen"), hint("X new music")]);
+            l.push(hint(if e.tries > 0 { "Select rate" } else { "Select today" }));
+            l.push(hint("FN1 menu"));
             l
         }
     };
@@ -730,7 +962,7 @@ fn draw_learn(e: &Trainer, c: &mut Canvas, m: &Metrics) {
 }
 
 /// Frame and title of a dialog; returns the y range for its content.
-fn dialog(c: &mut Canvas, t: &Theme, m: &Metrics, area: (f32, f32, f32, f32), title: &str, hint: &str) -> (f32, f32) {
+pub(crate) fn dialog(c: &mut Canvas, t: &Theme, m: &Metrics, area: (f32, f32, f32, f32), title: &str, hint: &str) -> (f32, f32) {
     let (x, y, w, h) = area;
     c.rect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, t.line);
     c.rect(x, y, w, h, t.panel);
@@ -792,7 +1024,8 @@ fn draw_menu(e: &Trainer, c: &mut Canvas, m: &Metrics) {
         c.draw_text(ui(), m.px, x + 44.0, y, if here { t.ink } else { t.dim }, row.label());
         let value = e.value(row);
         if row.opens() {
-            text(c, vx + m.px, y, m.px, if here { t.ink } else { t.dim }, &value);
+            let px = fit(c, m.px, x + w - 32.0 - m.px * 0.8 - (vx + m.px), &value);
+            text(c, vx + m.px, y, px, if here { t.ink } else { t.dim }, &value);
             c.draw_text_aligned(ui_bold(), m.px, x + w - 32.0, y, Align::Right, t.accent, "\u{203A}");
         } else {
             let vw = text(c, vx + m.px, y, m.px, t.ink, &value);
@@ -806,7 +1039,7 @@ fn draw_menu(e: &Trainer, c: &mut Canvas, m: &Metrics) {
 }
 
 /// Text size that fits `s` into `width`, at most `px`.
-fn fit(c: &mut Canvas, px: f32, width: f32, s: &str) -> f32 {
+pub(crate) fn fit(c: &mut Canvas, px: f32, width: f32, s: &str) -> f32 {
     let w = text_w(c, px, s);
     if w > width { px * width / w } else { px }
 }
@@ -816,7 +1049,7 @@ const CONTROLS: [(&str, &str, &str); 14] = [
     ("A", "listen / stop", "L"),
     ("X", "new music, also while you look it over", "I"),
     ("Y", "show / hide the tab", "J"),
-    ("Select", "say how it was", "Shift"),
+    ("Select", "today's practice / say how it was", "Shift"),
     ("B", "back to the first bar", "K"),
     ("Left / Right", "previous / next bar", "arrows"),
     ("Up / Down", "previous / next line", "arrows"),
@@ -861,8 +1094,7 @@ fn draw_rating(e: &Trainer, c: &mut Canvas, m: &Metrics) {
             select_bar(c, t, m, area.0, w, y);
         }
         c.draw_text(ui(), m.px, area.0 + 44.0, y, if i == sel { t.ink } else { t.dim }, name);
-        if let Some(at) = e.lesson {
-            let to = at.after(i as u8 + 1, course::easy_run(&e.progress));
+        if let (Some(at), Some(to)) = (e.lesson, e.next_place_after(i as u8 + 1)) {
             let what = if to == at {
                 "once more".to_string()
             } else if to.unit != at.unit {
@@ -880,7 +1112,8 @@ fn draw_rating(e: &Trainer, c: &mut Canvas, m: &Metrics) {
     text(c, area.0 + 28.0, y, px, t.dim, s);
 }
 
-pub const STATS_PAGES: usize = 4;
+pub const STATS_PAGES: usize = 6;
+pub(crate) const COLD_PAGE: usize = 3;
 
 fn hours(seconds: u32) -> String {
     match seconds / 60 {
@@ -901,12 +1134,18 @@ fn draw_stats(e: &Trainer, c: &mut Canvas, m: &Metrics) {
     let Some(page) = e.stats else { return };
     let t = e.theme();
     let (x, _, w, _) = m.dialog();
-    let title = ["Course", "Progress", "Free practice levels", "Last pieces"][page.min(3)];
+    let title = ["Course", "Progress", "What is hard for you", "Cold reads", "Free practice levels", "Last pieces"][page.min(5)];
     let (top, bottom) = dialog(c, t, m, m.dialog(), title, &format!("\u{2039} {} of {STATS_PAGES} \u{203A}  B close", page + 1));
     let (l, r) = (x + 28.0, x + w - 28.0);
     let p = &e.progress;
     if page == 0 {
         return stats_course(e, c, m, (l, top, r, bottom));
+    }
+    if page == 2 {
+        return crate::coach_view::weak_page(e, c, m, (l, top, r, bottom));
+    }
+    if page == COLD_PAGE {
+        return crate::coach_view::cold_page(e, c, m, (l, top, r, bottom));
     }
     if p.pieces().next().is_none() {
         text(c, l, top, m.px, t.ink, "Nothing here yet.");
@@ -917,25 +1156,27 @@ fn draw_stats(e: &Trainer, c: &mut Canvas, m: &Metrics) {
     }
     match page {
         1 => stats_overview(e, c, m, (l, top, r, bottom)),
-        2 => stats_tracks(e, c, m, (l, top, r, bottom)),
+        4 => stats_tracks(e, c, m, (l, top, r, bottom)),
         _ => stats_list(e, c, m, (l, top, r, bottom)),
     }
 }
 
-type Area = (f32, f32, f32, f32);
+pub(crate) type Area = (f32, f32, f32, f32);
 
 /// Map of the course: a row for each grade, a box for each unit, a dot for each step.
 fn stats_course(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom): Area) {
     let t = e.theme();
     let (done, finished, here) = (course::done(&e.progress), course::finished(&e.progress), e.current_place());
+    let fluent = coach::fluent(&e.progress);
     let foot = bottom - m.line_h;
     let s = format!(
-        "{} {}: {}. {} of {} units done",
+        "{} {}: {}. {} of {} units done, {} fluent",
         UNITS[here.unit].id,
         here.step().name(),
         UNITS[here.unit].title(),
         finished.iter().filter(|&&x| x).count(),
-        UNITS.len()
+        UNITS.len(),
+        fluent.iter().filter(|&&x| x).count()
     );
     let px = fit(c, m.px, r - l, &s);
     text(c, l, foot, px, t.ink, &s);
@@ -957,6 +1198,10 @@ fn stats_course(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom): A
             let s = format!("{key} {place}");
             let px = fit(c, (bh * 0.42).min(m.px), bw - 14.0, &s);
             text(c, x + 7.0, y + bh * 0.06, px, if finished[u] || u == here.unit { t.ink } else { t.dim }, &s);
+            if fluent[u] {
+                // read at the target tempo
+                c.rect(x, y, 5.0, bh, t.voices[1]);
+            }
             for (k, &read) in done[u].iter().enumerate() {
                 let (dx, dy) = (x + 14.0 + k as f32 * (bw - 28.0) / 4.0, y + bh * 0.77);
                 let now = u == here.unit && k == here.step;
@@ -993,7 +1238,7 @@ fn stats_overview(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom):
     let half = (bottom - y0) * 0.55;
     c.draw_text(ui(), m.px, l, y0, t.ink, "Level in free practice");
     let line: Vec<f32> = {
-        let v: Vec<f32> = p.pieces().filter(|e| e.track != course::TRACK).map(|e| e.after).collect();
+        let v: Vec<f32> = p.pieces().filter(|e| crate::progress::is_free(&e.track)).map(|e| e.after).collect();
         v[v.len().saturating_sub(60)..].to_vec()
     };
     let low = (line.iter().copied().fold(f32::MAX, f32::min) - 1.0).floor().max(0.0);
@@ -1082,6 +1327,12 @@ fn stats_list(e: &Trainer, c: &mut Canvas, m: &Metrics, (l, top, r, bottom): Are
         let what = match (x.track == course::TRACK, STEPS.get((x.step as usize).wrapping_sub(1))) {
             (true, Some(crate::music::Step::Rhythm)) => format!("{} Rhythm, {}, {} bpm", x.unit, x.meter, x.tempo),
             (true, Some(s)) => format!("{} {}, {key}, {}, {} bpm", x.unit, s.name(), x.meter, x.tempo),
+            _ if x.track == coach::COLD => format!("Cold read, {} of {} bars, {key}, {}", x.right, x.of, x.meter),
+            _ if x.track == coach::WEAK => format!("Weak spot, {key}, {}, {} bpm", x.meter, x.tempo),
+            _ if x.track == coach::REVIEW || x.track == coach::EASY => {
+                let step = STEPS.get((x.step as usize).wrapping_sub(1)).map_or("", |s| s.name());
+                format!("{} {} {step}, {key}, {}", if x.track == coach::EASY { "Easy" } else { "Review" }, x.unit, x.meter)
+            }
             _ => format!("Level {}, {key}, {}, {} bpm", x.level as u32, x.meter, x.tempo),
         };
         let x0 = l + m.px * 3.6;

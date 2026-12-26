@@ -1,8 +1,9 @@
 //! The menu (FN1): pages of settings, worked like the one in SATB.
 
 use crate::course::{STEPS, UNITS};
+use crate::drills::Kind;
 use crate::app::{place_name, Guide, Mode, Trainer, TEMPO_RANGE, VOLUME_MAX, ZOOM_RANGE};
-use crate::music::{key_title, position_name, unlock, Choice, Meter, Strings, MAX_LEVEL};
+use crate::music::{key_title, position_name, unlock, Choice, Meter, Strings, MAX_LEVEL, Style};
 use brick_core::{theme_index, Button, THEMES};
 use satb::metronome::SoundName;
 
@@ -11,6 +12,7 @@ pub enum Page {
     #[default]
     Home,
     Course,
+    Drills,
     Practice,
     Music,
     Reading,
@@ -25,15 +27,23 @@ pub enum Row {
     Page(Page),
     Progress,
     Version,
+    Today,
     Free,
+    // drills and test
+    Drill(Kind),
+    Cold,
+    Aim,
     // course
     Unit,
     Step,
     // reading
     Tempo,
     Suggested,
+    Target,
     Scan,
     LookAhead,
+    Gaps,
+    Mark,
     OtherPosition,
     // free practice
     Level,
@@ -48,6 +58,9 @@ pub enum Row {
     Meter,
     Accidentals,
     Doubles,
+    Marks,
+    Repeats,
+    Style,
     // playback
     Guide,
     Instrument,
@@ -75,15 +88,17 @@ pub enum Row {
 }
 
 impl Page {
-    pub const ALL: [Page; 9] =
-        [Page::Home, Page::Course, Page::Practice, Page::Music, Page::Reading, Page::Playback, Page::Volume, Page::View, Page::Help];
+    pub const ALL: [Page; 10] =
+        [Page::Home, Page::Course, Page::Drills, Page::Practice, Page::Music, Page::Reading, Page::Playback, Page::Volume, Page::View, Page::Help];
 
     pub fn rows(self) -> &'static [Row] {
         match self {
             Page::Home => &[
+                Row::Today,
                 Row::Free,
                 Row::Page(Page::Course),
                 Row::Page(Page::Practice),
+                Row::Page(Page::Drills),
                 Row::Page(Page::Reading),
                 Row::Progress,
                 Row::Page(Page::Volume),
@@ -94,8 +109,16 @@ impl Page {
             ],
             Page::Practice => &[Row::Level, Row::Position, Row::Second, Row::Strings, Row::Bars, Row::Page(Page::Music)],
             Page::Course => &[Row::Unit, Row::Step],
-            Page::Reading => &[Row::Tempo, Row::Suggested, Row::Scan, Row::LookAhead, Row::OtherPosition],
-            Page::Music => &[Row::Key, Row::Mode, Row::Modulate, Row::Meter, Row::Accidentals, Row::Doubles],
+            Page::Drills => &[
+                Row::Drill(Kind::Find),
+                Row::Drill(Kind::Name),
+                Row::Drill(Kind::Pattern),
+                Row::Drill(Kind::Hear),
+                Row::Cold,
+                Row::Aim,
+            ],
+            Page::Reading => &[Row::Tempo, Row::Suggested, Row::Target, Row::Scan, Row::LookAhead, Row::Gaps, Row::Mark, Row::OtherPosition],
+            Page::Music => &[Row::Key, Row::Mode, Row::Modulate, Row::Meter, Row::Accidentals, Row::Doubles, Row::Marks, Row::Repeats, Row::Style],
             Page::Playback => {
                 &[Row::Guide, Row::Instrument, Row::OctaveUp, Row::Click, Row::CountIn, Row::Accent, Row::Subdivide, Row::ClickSound]
             }
@@ -114,6 +137,7 @@ impl Page {
         match self {
             Page::Home => "Menu",
             Page::Course => "Course",
+            Page::Drills => "Drills and test",
             Page::Practice => "Free practice",
             Page::Music => "Keys and time",
             Page::Reading => "Reading",
@@ -129,11 +153,18 @@ impl Row {
     pub fn label(self) -> &'static str {
         match self {
             Row::Page(p) => p.name(),
+            Row::Today => "Today",
+            Row::Drill(k) => k.name(),
+            Row::Cold => "Cold-read test",
+            Row::Aim => "Use my weak spots",
+            Row::Target => "Fluent tempo",
             Row::Free => "Mode",
             Row::Unit => "Unit",
             Row::Step => "Step",
             Row::Scan => "Look it over",
             Row::LookAhead => "Look ahead",
+            Row::Gaps => "Empty bars",
+            Row::Mark => "Mark missed bars",
             Row::OtherPosition => "Same music in",
             Row::Progress => "Progress",
             Row::Version => "Version",
@@ -150,6 +181,9 @@ impl Row {
             Row::Meter => "Time",
             Row::Accidentals => "Accidentals",
             Row::Doubles => "Chords",
+            Row::Marks => "Dynamics",
+            Row::Repeats => "Repeats",
+            Row::Style => "Style",
             Row::Guide => "While you read",
             Row::Instrument => "Instrument",
             Row::OctaveUp => "Octave",
@@ -175,6 +209,12 @@ impl Row {
 
     pub fn hint(self) -> &'static str {
         match self {
+            Row::Today => "Ten minutes, chosen for you. On the score: Select",
+            Row::Drill(k) => k.about(),
+            Row::Cold => "Once a week: one new piece, one try, and a score",
+            Row::Aim => "One piece in three has more of what you miss",
+            Row::Target => "Read a melody this fast and the unit is fluent. A: use it",
+            Row::Page(Page::Drills) => "Short exercises, and the weekly cold read",
             Row::Page(Page::Course) => "Which unit and step you are at",
             Row::Page(Page::Practice) => "Level, position, strings, length, keys",
             Row::Page(Page::Reading) => "Tempo, looking over and ahead, other positions",
@@ -183,6 +223,8 @@ impl Row {
             Row::Step => "What to practise in the unit. On the score: L1 / R1",
             Row::Scan => "Time to scan a new piece before the count-in",
             Row::LookAhead => "Hides the bar you are playing, so you read ahead",
+            Row::Gaps => "Some bars stay empty: keep counting, and join in again",
+            Row::Mark => "After reading. The app learns what is hard for you",
             Row::OtherPosition => "The piece on screen, moved to another position",
             Row::Page(Page::Music) => "Keys, key changes, time signature, accidentals",
             Row::Page(Page::Playback) => "Instrument, metronome and count-in",
@@ -204,6 +246,9 @@ impl Row {
             Row::Meter => "The time signature",
             Row::Accidentals => "Sharps, flats and naturals outside the key",
             Row::Doubles => "Two or more notes at once",
+            Row::Marks => "Loud and soft, short notes, accents and slurs",
+            Row::Repeats => "Repeat signs, two endings, D.C. al Fine",
+            Row::Style => "Study, dances, chorale, song or jazz",
             Row::Guide => "Hear the music while you read, or only the click",
             Row::Instrument => "What plays the music",
             Row::OctaveUp => "Up an octave is easier to hear on the small speaker",
@@ -228,7 +273,7 @@ impl Row {
     }
 
     fn is_page(self) -> bool {
-        matches!(self, Row::Page(_) | Row::Progress | Row::Controls)
+        matches!(self, Row::Page(_) | Row::Today | Row::Cold | Row::Drill(_) | Row::Progress | Row::Controls)
     }
 
     /// A setting of free practice; needs a new piece when it changes.
@@ -298,6 +343,7 @@ impl Trainer {
         self.keep_level();
         self.save();
         if self.stale {
+            self.leave();
             self.new_piece();
             self.message = match self.lesson {
                 Some(at) => format!("Unit {}, {}", UNITS[at.unit].id, at.step().name().to_lowercase()),
@@ -318,6 +364,15 @@ impl Trainer {
         let (p, r) = (&self.prefs, &self.prefs.request);
         let percent = |v: u32| format!("{v}%");
         match row {
+            Row::Today => match self.today.items.iter().filter(|i| i.done).count() {
+                0 => "ten minutes for you".into(),
+                n => format!("{n} of {} done", self.today.items.len()),
+            },
+            Row::Page(Page::Drills) => format!("cold read {}", self.cold_when()),
+            Row::Drill(k) => self.drill_last(k),
+            Row::Cold => self.cold_when(),
+            Row::Aim => on_off(p.aim),
+            Row::Target => self.target().map_or("in the course only".into(), |t| t.to_string()),
             Row::Free => if p.free { "free practice" } else { "course" }.into(),
             Row::Page(Page::Course) => {
                 let at = self.current_place();
@@ -333,7 +388,14 @@ impl Trainer {
                 format!("{} of {}, {}", at.step + 1, STEPS.len(), at.step().name().to_lowercase())
             }
             Row::Scan => if p.scan == 0 { "no".into() } else { format!("{} seconds", p.scan) },
-            Row::LookAhead => on_off(p.look_ahead),
+            Row::LookAhead => match (p.look_ahead, p.look_next) {
+                (false, _) => "off",
+                (true, false) => "hides the bar you play",
+                _ => "hides that and the next",
+            }
+            .into(),
+            Row::Gaps => on_off(p.gaps),
+            Row::Mark => on_off(p.mark),
             Row::OtherPosition => place_name(self.piece.bars[0].position),
             Row::Page(Page::Practice) => {
                 let place = match r.position {
@@ -398,6 +460,9 @@ impl Trainer {
             Row::Meter => r.meter.map_or(BY_LEVEL.into(), Meter::name),
             Row::Accidentals => choice(r.accidentals),
             Row::Doubles => choice(r.doubles),
+            Row::Marks => choice(r.marks),
+            Row::Repeats => choice(r.repeats),
+            Row::Style => r.style.map_or(BY_LEVEL.into(), |s| s.name().into()),
             Row::Guide => match p.guide {
                 Guide::Off => "only the click",
                 Guide::Quiet => "quiet music",
@@ -459,6 +524,20 @@ impl Trainer {
                 None => self.start(Mode::Listen),
             },
             (Button::A | Button::Right, Row::Page(p)) => self.open_page(p),
+            (Button::A | Button::Right, Row::Today) => {
+                self.close_menu();
+                self.open_today();
+            }
+            (Button::A | Button::Right, Row::Drill(kind)) => {
+                self.close_menu();
+                self.open_drill(kind, None);
+            }
+            (Button::A | Button::Right, Row::Cold) => {
+                if crate::coach::cold_wait(&self.progress) == 0 {
+                    self.close_menu();
+                }
+                self.start_cold();
+            }
             (Button::A | Button::Right, Row::Progress) => {
                 self.close_menu();
                 self.open_stats();
@@ -485,6 +564,14 @@ impl Trainer {
         const CHOICES: [Choice; 3] = [Choice::Auto, Choice::Off, Choice::On];
         match row {
             Row::OtherPosition => return self.other_position(d),
+            Row::Target => {
+                if let Some(t) = self.lesson.map(|at| crate::coach::target_tempo(at.unit, self.piece.meter)) {
+                    p.tempo = None;
+                    self.tempo = t;
+                    self.message = format!("Tempo is {t} for this music");
+                }
+                return;
+            }
             Row::Suggested => {
                 p.tempo = None;
                 self.tempo = suggested;
@@ -508,7 +595,12 @@ impl Trainer {
             }
             Row::Free => p.free = !p.free,
             Row::Scan => p.scan = step(&[0, 5, 10, 20, 30], p.scan, d),
-            Row::LookAhead => p.look_ahead = !p.look_ahead,
+            Row::LookAhead => {
+                (p.look_ahead, p.look_next) = step(&[(false, false), (true, false), (true, true)], (p.look_ahead, p.look_ahead && p.look_next), d);
+            }
+            Row::Gaps => p.gaps = !p.gaps,
+            Row::Mark => p.mark = !p.mark,
+            Row::Aim => p.aim = !p.aim,
             Row::Level => {
                 let l = (level.floor() + d as f32).clamp(1.0, MAX_LEVEL as f32);
                 self.level_edit = Some(l);
@@ -538,6 +630,12 @@ impl Trainer {
             }
             Row::Accidentals => r.accidentals = step(&CHOICES, r.accidentals, d),
             Row::Doubles => r.doubles = step(&CHOICES, r.doubles, d),
+            Row::Marks => r.marks = step(&CHOICES, r.marks, d),
+            Row::Repeats => r.repeats = step(&CHOICES, r.repeats, d),
+            Row::Style => {
+                let list: Vec<Option<Style>> = std::iter::once(None).chain(Style::ALL.map(Some)).collect();
+                r.style = step(&list, r.style, d);
+            }
             Row::Guide => p.guide = step(&[Guide::Off, Guide::Quiet, Guide::Full], p.guide, d),
             Row::Instrument => p.guitar = !p.guitar,
             Row::OctaveUp => p.octave_up = !p.octave_up,

@@ -36,7 +36,7 @@ fn at(level: f32, request: Request, seed: u64) -> Trainer {
 
 fn seconds(t: &mut Trainer, synth: &SharedSynth, s: f32) {
     let mut buf = vec![0.0f32; 4800 * 2];
-    for _ in 0..(s * 10.0) as u32 {
+    for _ in 0..(s * 10.0).max(1.0) as u32 {
         synth.lock().unwrap().render(&mut buf);
         t.update();
     }
@@ -89,6 +89,8 @@ fn reading() {
     seconds(&mut t, &synth, 9.0);
     render(&mut t, "reading");
     seconds(&mut t, &synth, 120.0);
+    assert!(t.marking);
+    press(&mut t, Button::Start);
     assert!(t.rating.is_some());
     render(&mut t, "rating");
     press(&mut t, Button::A);
@@ -225,6 +227,7 @@ fn course() {
     seconds(&mut t, &synth, 9.0);
     render(&mut t, "look_ahead");
     seconds(&mut t, &synth, 200.0);
+    press(&mut t, Button::Start);
     render(&mut t, "course_rating");
     press(&mut t, Button::A);
     for _ in 0..13 {
@@ -255,4 +258,129 @@ fn course() {
     press(&mut t, Button::Right);
     press(&mut t, Button::Right);
     render(&mut t, "course_list");
+}
+
+#[test]
+fn marking() {
+    let synth = shared();
+    let mut t = lesson("4.3", 4, 21).with_synth(synth.clone());
+    t.prefs.scan = 0;
+    press(&mut t, Button::Start);
+    seconds(&mut t, &synth, 200.0);
+    assert!(t.marking);
+    press(&mut t, Button::A);
+    press(&mut t, Button::Right);
+    press(&mut t, Button::Right);
+    press(&mut t, Button::A);
+    render(&mut t, "marking");
+}
+
+#[test]
+fn today() {
+    for zoom in [100, 160] {
+        let mut t = lesson("2.3", 4, 3);
+        t.prefs.text_zoom = zoom;
+        let now = satb::library::now();
+        // three weeks of reading, bad at dotted rhythms
+        for i in 0..60u64 {
+            let at = sight::course::Place::default().moved(i as i32 % 28);
+            let facts = [("dotted", [4, 3]), ("pos:0", [8, 3]), ("rests", [4, 0]), ("eighths", [6, 1])];
+            t.progress.entries.push(Entry {
+                track: if i % 15 == 14 { "cold" } else { "course" }.into(),
+                time: now - (60 - i) * 30_000,
+                level: 1.0 + i as f32 / 40.0,
+                rating: 3,
+                bars: 8,
+                right: 5 + i as u32 / 20,
+                of: 8,
+                marked: true,
+                facts: facts.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                unit: sight::course::UNITS[at.unit].id.into(),
+                step: at.step as u8 + 1,
+                next_unit: sight::course::UNITS[at.moved(1).unit].id.into(),
+                next_step: at.moved(1).step as u8 + 1,
+                meter: "4/4".into(),
+                tempo: 90,
+                ..Default::default()
+            });
+        }
+        press(&mut t, Button::Select);
+        t.today.items[0].done = true;
+        press(&mut t, Button::Down);
+        render(&mut t, &format!("today_{zoom}"));
+        press(&mut t, Button::B);
+        press(&mut t, Button::Fn2);
+        for i in 0..6 {
+            render(&mut t, &format!("stats{i}_{zoom}"));
+            press(&mut t, Button::Right);
+        }
+        press(&mut t, Button::B);
+        press(&mut t, Button::Fn1);
+        render(&mut t, &format!("home_{zoom}"));
+        press(&mut t, Button::B);
+        for _ in 0..40 {
+            press(&mut t, Button::X);
+            t.message.clear();
+            if t.aimed.is_some() {
+                break;
+            }
+        }
+        render(&mut t, &format!("aimed_{zoom}"));
+    }
+}
+
+/// Pieces with something special: dynamics, endings, two moving voices, in all sizes.
+#[test]
+fn marks() {
+    let find = |id: &str, step: usize, good: &dyn Fn(&sight::music::Piece) -> bool| {
+        (0..400).map(|seed| lesson(id, step, seed)).find(|t| good(&t.piece)).unwrap_or_else(|| panic!("{id}"))
+    };
+    let mut t = find("8.1", 4, &|p| p.marks.sections.first().is_some_and(|s| s.endings && s.end == 8) && !p.marks.slurs.is_empty());
+    render(&mut t, "marks_repeat");
+    t.bar = 7;
+    t.scroll_to_bar();
+    render(&mut t, "marks_endings");
+    let mut t = find("8.2", 5, &|p| p.bass.iter().filter(|n| n.pitches.is_empty()).count() > 1 && !p.marks.hairpins.is_empty());
+    render(&mut t, "marks_voices");
+    for zoom in [70, 160] {
+        t.prefs.notation_zoom = zoom;
+        render(&mut t, &format!("marks_voices_{zoom}"));
+    }
+    t.prefs.notation_zoom = 100;
+    t.prefs.text_zoom = 160;
+    render(&mut t, "marks_voices_text");
+    t.prefs.text_zoom = 100;
+    press(&mut t, Button::Y);
+    render(&mut t, "marks_voices_tab");
+    let mut t = find("8.5", 4, &|p| p.marks.fine.is_some());
+    t.prefs.lines = 1;
+    render(&mut t, "marks_one_line");
+    t.prefs.lines = 2;
+    t.bar = t.piece.bars.len() - 1;
+    t.scroll_to_bar();
+    render(&mut t, "marks_da_capo");
+    // the start of a repeat is in sight before the music goes back to it
+    let synth = shared();
+    let mut t = find("8.1", 4, &|p| p.marks.sections.first().is_some_and(|s| s.start == 0 && s.end == 8) && p.meter.beats == 4).with_synth(synth.clone());
+    t.prefs.scan = 0;
+    press(&mut t, Button::Start);
+    let bar = t.piece.meter.ticks() as f64;
+    while t.here() < 8.0 * bar - 4.0 {
+        seconds(&mut t, &synth, 0.05);
+    }
+    render(&mut t, "marks_before_jump");
+    while t.here() > bar {
+        seconds(&mut t, &synth, 0.05);
+    }
+    assert!(t.repeating());
+    // what you play is hidden, with all its marks
+    let synth = shared();
+    let mut t = find("8.1", 4, &|p| !p.marks.hairpins.is_empty() && p.marks.hairpins[0].from < p.bars[1].start && !p.pickup).with_synth(synth.clone());
+    t.prefs.look_ahead = true;
+    t.prefs.scan = 0;
+    press(&mut t, Button::Start);
+    while t.here() < t.piece.bars[1].start as f64 + 3.0 {
+        seconds(&mut t, &synth, 0.1);
+    }
+    render(&mut t, "marks_hidden");
 }
